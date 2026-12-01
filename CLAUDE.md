@@ -5,7 +5,9 @@
 - Identity: an agent commits as `timothee-auffret-agent <334377294+timothee-auffret-agent@users.noreply.github.com>`; the owner commits as `Timothée Auffret <98650963+timothee-auffret@users.noreply.github.com>`. Author equals committer. An agent checks `git config --get user.email` before its first commit.
 - Every agent commit ends with the trailer `Co-authored-by: Timothée Auffret <98650963+timothee-auffret@users.noreply.github.com>`.
 - Conventional Commits in English: `type(scope): subject`, imperative, lower case, no final period. The body states what was wrong, then what changed; it is written to a file and passed with `-F`.
-- The owner and the agent push directly to `develop` and `main`. There is no pull request. A push to `main` releases.
+- `develop` and `main` accept pull requests only. A pull request merges when `ci` and `pr-title` are green and the owner approved it. The pull request title is the Conventional Commit and the squash merge keeps it. `develop` merges into `main` by a merge commit, never squashed; release-please reads each commit and releases from `main`.
+- Only collaborators open pull requests and issues. Fork pull-request workflows need approval.
+- A new tag `v*` is never moved or deleted.
 - Every test is tried by mutation: break the code, see it fail.
 
 ## Prose
