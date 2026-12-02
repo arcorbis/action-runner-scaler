@@ -10,21 +10,30 @@ jobs:
   release-please:
     name: release-please
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    outputs:
+      pull-request-number: ${{ steps.release.outputs.pull-request-number }}
     steps:
-      - name: Create the App token
-        id: token
-        uses: actions/create-github-app-token@v3.4.0
+      - name: Release
+        id: release
+        uses: arcorbis/actions/release@v1.0.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-issues: write
-      - name: Release Please
-        uses: googleapis/release-please-action@v5.0.0
+  merge:
+    name: merge the release pull request
+    needs: release-please
+    if: needs.release-please.outputs.pull-request-number != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    steps:
+      - name: Merge
+        uses: arcorbis/actions/merge-release@v1.0.0
         with:
-          token: ${{ steps.token.outputs.token }}
-          config-file: .github/release-please-config.json
-          manifest-file: .github/.release-please-manifest.json
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          pull-request-number: ${{ needs.release-please.outputs.pull-request-number }}
