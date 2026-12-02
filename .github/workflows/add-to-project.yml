@@ -1,0 +1,16 @@
+name: Add to project
+on:
+  issues:
+    types: [opened, reopened]
+permissions: {}
+jobs:
+  add-to-project:
+    name: add-to-project
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add the issue to Homelab Infra
+        uses: arcorbis/actions/add-to-project@v1.1.0
+        with:
+          client-id: ${{ vars.PROJECT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PROJECT_APP_PRIVATE_KEY }}
+          project-url: https://github.com/orgs/arcorbis/projects/2
