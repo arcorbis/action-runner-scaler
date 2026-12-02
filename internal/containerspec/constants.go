@@ -1,0 +1,20 @@
+package containerspec
+
+const (
+	runnerUser           = "runner"
+	workDirectory        = "/home/runner/_work"
+	diagnosticsDirectory = "/home/runner/_diag"
+	temporaryDirectory   = "/tmp"
+	temporarySizeMiB     = 256
+	diagnosticsSizeMiB   = 64
+	pidsLimit            = "2048"
+	logDriver            = "k8s-file"
+	logMaximumSize       = "max-size=10m"
+	jitConfigVariable    = "ACTIONS_RUNNER_INPUT_JITCONFIG"
+	pytestWorkersName    = "PYTEST_XDIST_AUTO_NUM_WORKERS"
+	classLabelName       = "action-runner-scaler.class"
+	securityOption       = "no-new-privileges"
+	droppedCapability    = "ALL"
+	tmpfsOptions         = "rw,nosuid"
+	runnerNameCharset    = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+)
