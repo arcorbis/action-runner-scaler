@@ -1,13 +1,17 @@
 package scaler
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
@@ -50,6 +54,8 @@ type Config struct {
 	Configs    Configs
 	Runtime    Runtime
 	Places     *capacity.Pool
+	// IdleDelay is how long a runner may wait for its job before Scale stops it, when more run than are wanted. It is above zero.
+	IdleDelay time.Duration
 	// Random is the source of the runner name suffix. Nil reads from the system random generator.
 	Random io.Reader
 	// Logger receives one record per runner start, adoption, surplus stop and exit. Nil discards them.
@@ -57,16 +63,26 @@ type Config struct {
 }
 
 // Scaler starts a runner container of one size class for each job assigned to its scale set.
-// It stops a container only to drop the surplus of a previous run in Adopt: a runner exits after its one job.
+// It stops a container only to drop the surplus of a previous run in Adopt, or a runner that waited
+// longer than IdleDelay for a job while more run than are wanted: a runner exits after its one job.
 type Scaler struct {
 	config  Config
 	logger  *slog.Logger
 	running atomic.Int64
-	// counted holds the names of the runners counted in running.
+	// counted holds the runners counted in running, by name.
 	countedMu sync.Mutex
-	counted   map[string]struct{}
+	counted   map[string]*runner
 	// desired is the last TotalAssignedJobs seen. Scale is never called concurrently, so it needs no lock.
 	desired int
+}
+
+// runner is what the scaler knows of a counted runner.
+type runner struct {
+	started time.Time
+	// busy is true once GitHub reported a job started on the runner. An adopted runner is busy: its state is unknown.
+	busy bool
+	// stopping is true once Stop succeeded; the runner keeps its place until its exit.
+	stopping bool
 }
 
 var _ listener.Scaler = (*Scaler)(nil)
@@ -90,6 +106,8 @@ func New(config Config) (*Scaler, error) {
 		return nil, errors.New("Runtime is missing")
 	case config.Places == nil:
 		return nil, errors.New("Places is missing")
+	case config.IdleDelay <= 0:
+		return nil, fmt.Errorf("IdleDelay is %s, want above zero", config.IdleDelay)
 	}
 	if _, err := runnername.New(config.Host, config.Class.Name, zeroes{}); err != nil {
 		return nil, fmt.Errorf("Host is invalid: %w", err)
@@ -98,7 +116,7 @@ func New(config Config) (*Scaler, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Scaler{config: config, logger: logger, counted: map[string]struct{}{}}, nil
+	return &Scaler{config: config, logger: logger, counted: map[string]*runner{}}, nil
 }
 
 // Running returns the number of runner containers started and not yet exited.
@@ -106,7 +124,9 @@ func (s *Scaler) Running() int {
 	return int(s.running.Load())
 }
 
-// Scale acquires the jobs of the message, then starts runners until Running reaches the number of jobs assigned.
+// Scale acquires the jobs of the message and marks the runner of each started job busy.
+// It then stops the runners that waited longer than IdleDelay for a job, while more run than are wanted,
+// and starts runners until Running reaches the number of jobs assigned.
 // A full size class ends the starting without an error: a later message starts the rest.
 func (s *Scaler) Scale(ctx context.Context, message *scaleset.RunnerScaleSetMessage) error {
 	if message != nil {
@@ -116,6 +136,10 @@ func (s *Scaler) Scale(ctx context.Context, message *scaleset.RunnerScaleSetMess
 		if message.Statistics != nil {
 			s.desired = message.Statistics.TotalAssignedJobs
 		}
+		s.markBusy(message)
+	}
+	if err := s.stopIdle(ctx); err != nil {
+		return err
 	}
 	for s.Running() < s.desired {
 		started, err := s.start(ctx)
@@ -127,6 +151,62 @@ func (s *Scaler) Scale(ctx context.Context, message *scaleset.RunnerScaleSetMess
 		}
 	}
 	return nil
+}
+
+// markBusy marks the runner of each started job busy. A name that is not counted is ignored.
+func (s *Scaler) markBusy(message *scaleset.RunnerScaleSetMessage) {
+	s.countedMu.Lock()
+	defer s.countedMu.Unlock()
+	for _, job := range message.JobStartedMessages {
+		if job == nil {
+			continue
+		}
+		if r, ok := s.counted[job.RunnerName]; ok {
+			r.busy = true
+		}
+	}
+}
+
+// stopIdle stops the oldest runners that are not busy and waited longer than IdleDelay, as many as run beyond
+// the desired count. A runner already stopped counts as gone, though it keeps its place until its exit.
+// A failure on one runner does not keep the others from being stopped; the failures are returned together.
+func (s *Scaler) stopIdle(ctx context.Context) error {
+	type idle struct {
+		name    string
+		started time.Time
+		waited  time.Duration
+	}
+	now := time.Now()
+	s.countedMu.Lock()
+	surplus := s.Running() - s.desired
+	var candidates []idle
+	for name, r := range s.counted {
+		if r.stopping {
+			surplus--
+			continue
+		}
+		if waited := now.Sub(r.started); !r.busy && waited > s.config.IdleDelay {
+			candidates = append(candidates, idle{name, r.started, waited})
+		}
+	}
+	s.countedMu.Unlock()
+	slices.SortFunc(candidates, func(a, b idle) int {
+		return cmp.Or(a.started.Compare(b.started), strings.Compare(a.name, b.name))
+	})
+	var failures []error
+	for _, c := range candidates[:max(0, min(surplus, len(candidates)))] {
+		if err := s.config.Runtime.Stop(ctx, c.name); err != nil {
+			failures = append(failures, fmt.Errorf("stop idle runner %s: %w", c.name, err))
+			continue
+		}
+		s.countedMu.Lock()
+		if r, ok := s.counted[c.name]; ok {
+			r.stopping = true
+		}
+		s.countedMu.Unlock()
+		s.logger.Info("runner stopped as idle", slog.String("name", c.name), slog.String("class", string(s.config.Class.Name)), slog.Duration("idle", c.waited))
+	}
+	return errors.Join(failures...)
 }
 
 func (s *Scaler) acquire(ctx context.Context, message *scaleset.RunnerScaleSetMessage) error {
@@ -163,7 +243,7 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 		release()
 		return false, fmt.Errorf("start runner %s: %w", name, err)
 	}
-	s.track("runner started", name, exited, release)
+	s.track("runner started", name, false, exited, release)
 	return true, nil
 }
 
@@ -200,9 +280,10 @@ func (zeroes) Read(p []byte) (int, error) {
 }
 
 // track counts a runner, logs the event, and releases its place once exited is closed.
-func (s *Scaler) track(event, name string, exited <-chan struct{}, release func()) {
+// A runner started now is idle until a job starts on it; an adopted one is busy.
+func (s *Scaler) track(event, name string, busy bool, exited <-chan struct{}, release func()) {
 	s.countedMu.Lock()
-	s.counted[name] = struct{}{}
+	s.counted[name] = &runner{started: time.Now(), busy: busy}
 	s.countedMu.Unlock()
 	s.running.Add(1)
 	s.logger.Info(event, slog.String("name", name), slog.String("class", string(s.config.Class.Name)))
@@ -257,7 +338,7 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("wait for container %s: %w", name, err))
 			continue
 		}
-		s.track("runner adopted", name, exited, release)
+		s.track("runner adopted", name, true, exited, release)
 	}
 	return errors.Join(failures...)
 }

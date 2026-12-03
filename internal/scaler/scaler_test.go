@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
@@ -25,6 +26,8 @@ import (
 const (
 	testHost  = "mac-mini"
 	testImage = "registry.invalid/runner:1"
+	// testIdleDelay is the IdleDelay of every rig.
+	testIdleDelay = time.Minute
 )
 
 type rig struct {
@@ -69,6 +72,7 @@ func newRigWithRandom(t *testing.T, places int, random io.Reader) *rig {
 		Configs:    r.configs,
 		Runtime:    r.runtime,
 		Places:     pool,
+		IdleDelay:  testIdleDelay,
 		Random:     random,
 		Logger:     slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
@@ -126,6 +130,7 @@ func TestNewRejectsAMissingOrInvalidField(t *testing.T) {
 		Configs:    &fakeConfigs{},
 		Runtime:    &fakeRuntime{},
 		Places:     pool,
+		IdleDelay:  time.Minute,
 	}
 	if _, err := New(valid); err != nil {
 		t.Fatalf("New rejected a valid configuration: %v", err)
@@ -145,6 +150,8 @@ func TestNewRejectsAMissingOrInvalidField(t *testing.T) {
 		{"Configs", func(c *Config) { c.Configs = nil }},
 		{"Runtime", func(c *Config) { c.Runtime = nil }},
 		{"Places", func(c *Config) { c.Places = nil }},
+		{"IdleDelay", func(c *Config) { c.IdleDelay = 0 }},
+		{"IdleDelay", func(c *Config) { c.IdleDelay = -time.Second }},
 	}
 	for _, c := range cases {
 		t.Run(c.field, func(t *testing.T) {
@@ -426,7 +433,7 @@ func TestAClassTheHostDoesNotServeIsAnError(t *testing.T) {
 	runtime := &fakeRuntime{}
 	s, err := New(Config{
 		Host: testHost, Class: class, Image: testImage, ScaleSetID: 1,
-		Jobs: &fakeJobs{}, Configs: &fakeConfigs{}, Runtime: runtime, Places: pool,
+		Jobs: &fakeJobs{}, Configs: &fakeConfigs{}, Runtime: runtime, Places: pool, IdleDelay: testIdleDelay,
 	})
 	if err != nil {
 		t.Fatal(err)
