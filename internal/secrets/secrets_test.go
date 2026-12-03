@@ -316,3 +316,16 @@ func TestTheZeroKeyRevealsNothing(t *testing.T) {
 		t.Fatal("the zero key holds a value")
 	}
 }
+
+func TestValidateID(t *testing.T) {
+	for _, id := range []string{secretID, strings.ToUpper(secretID)} {
+		if err := ValidateID(id); err != nil {
+			t.Fatalf("ValidateID(%q) = %v", id, err)
+		}
+	}
+	for _, id := range []string{"", "invented", secretID + "0", "--" + secretID[2:], "{" + secretID + "}"} {
+		if err := ValidateID(id); err == nil || !strings.Contains(err.Error(), "UUID") {
+			t.Fatalf("ValidateID(%q) = %v, want an error naming UUID", id, err)
+		}
+	}
+}

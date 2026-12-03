@@ -1,0 +1,325 @@
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/arcorbis/action-runner-scaler/internal/capacity"
+	"github.com/arcorbis/action-runner-scaler/internal/runnername"
+	"github.com/arcorbis/action-runner-scaler/internal/secrets"
+	"github.com/arcorbis/action-runner-scaler/internal/sizeclass"
+)
+
+var (
+	organizationPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$`)
+	// imagePattern is `<registry>[:<port>]/<path>:<tag>`.
+	imagePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?/[a-z0-9]+([._/-][a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+)
+
+const (
+	organizationHost = "github.com"
+	floatingTag      = "latest"
+)
+
+// Config describes one host. It holds identifiers and paths, never a secret.
+type Config struct {
+	// OrganizationURL is `https://github.com/<org>`.
+	OrganizationURL string
+	RunnerGroup     string
+	Host            string
+	Architecture    sizeclass.Architecture
+	// Image is the runner image, pinned by tag.
+	Image string
+	// Classes maps a size class to the maximum number of runners at once.
+	Classes            map[sizeclass.Name]int
+	GitHubApp          GitHubApp
+	Bitwarden          Bitwarden
+	BootstrapTokenPath string
+	Podman             Podman
+	// RunnerIdleDelay is how long a runner waits for a job before it exits.
+	RunnerIdleDelay time.Duration
+}
+
+// GitHubApp identifies the GitHub App the scaler authenticates as.
+type GitHubApp struct {
+	ClientID       string
+	InstallationID int64
+}
+
+// Bitwarden locates the private key of the GitHub App in the secrets store.
+type Bitwarden struct {
+	SecretID string
+	BwsPath  string
+}
+
+// Podman describes the container runtime.
+type Podman struct {
+	Path string
+	// Environment holds the `NAME=value` entries every podman process receives.
+	Environment []string
+	// Machine is the podman machine to start on demand. Empty means none.
+	Machine string
+	// MachineIdleDelay is how long the machine runs with no container. Zero when Machine is empty.
+	MachineIdleDelay time.Duration
+}
+
+// file is the JSON form of Config. A pointer tells a missing field from an empty one.
+type file struct {
+	OrganizationURL    *string        `json:"organization_url"`
+	RunnerGroup        *string        `json:"runner_group"`
+	Host               *string        `json:"host"`
+	Architecture       *string        `json:"architecture"`
+	Image              *string        `json:"image"`
+	Classes            map[string]int `json:"classes"`
+	GitHubApp          *fileGitHubApp `json:"github_app"`
+	Bitwarden          *fileBitwarden `json:"bitwarden"`
+	BootstrapTokenPath *string        `json:"bootstrap_token_path"`
+	Podman             *filePodman    `json:"podman"`
+	RunnerIdleDelay    *string        `json:"runner_idle_delay"`
+}
+
+type fileGitHubApp struct {
+	ClientID       *string `json:"client_id"`
+	InstallationID *int64  `json:"installation_id"`
+}
+
+type fileBitwarden struct {
+	SecretID *string `json:"secret_id"`
+	BwsPath  *string `json:"bws_path"`
+}
+
+type filePodman struct {
+	Path             *string  `json:"path"`
+	Environment      []string `json:"environment"`
+	Machine          *string  `json:"machine"`
+	MachineIdleDelay *string  `json:"machine_idle_delay"`
+}
+
+// Load reads and validates the JSON configuration file at path. An unknown field is an error.
+// Every error names the field at fault.
+func Load(path string) (Config, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read configuration: %w", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(content))
+	decoder.DisallowUnknownFields()
+	var raw file
+	if err := decoder.Decode(&raw); err != nil {
+		return Config{}, fmt.Errorf("parse configuration %s: %w", path, err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return Config{}, fmt.Errorf("parse configuration %s: data after the JSON object", path)
+	}
+	config, err := raw.validate()
+	if err != nil {
+		return Config{}, fmt.Errorf("configuration %s: %w", path, err)
+	}
+	return config, nil
+}
+
+func (f file) validate() (Config, error) {
+	var config Config
+	var err error
+	if config.OrganizationURL, err = required("organization_url", f.OrganizationURL); err != nil {
+		return Config{}, err
+	}
+	if err = checkOrganizationURL(config.OrganizationURL); err != nil {
+		return Config{}, err
+	}
+	if config.RunnerGroup, err = required("runner_group", f.RunnerGroup); err != nil {
+		return Config{}, err
+	}
+	if config.Host, err = required("host", f.Host); err != nil {
+		return Config{}, err
+	}
+	architecture, err := required("architecture", f.Architecture)
+	if err != nil {
+		return Config{}, err
+	}
+	if config.Architecture, err = checkArchitecture(architecture); err != nil {
+		return Config{}, err
+	}
+	if config.Image, err = required("image", f.Image); err != nil {
+		return Config{}, err
+	}
+	if err = checkImage(config.Image); err != nil {
+		return Config{}, err
+	}
+	if config.Classes, err = checkClasses(f.Classes, config.Host); err != nil {
+		return Config{}, err
+	}
+	if config.GitHubApp, err = f.GitHubApp.validate(); err != nil {
+		return Config{}, err
+	}
+	if config.Bitwarden, err = f.Bitwarden.validate(); err != nil {
+		return Config{}, err
+	}
+	if config.BootstrapTokenPath, err = requiredPath("bootstrap_token_path", f.BootstrapTokenPath); err != nil {
+		return Config{}, err
+	}
+	if config.Podman, err = f.Podman.validate(); err != nil {
+		return Config{}, err
+	}
+	if config.RunnerIdleDelay, err = requiredDuration("runner_idle_delay", f.RunnerIdleDelay); err != nil {
+		return Config{}, err
+	}
+	return config, nil
+}
+
+func (g *fileGitHubApp) validate() (GitHubApp, error) {
+	if g == nil {
+		return GitHubApp{}, errors.New("github_app is missing")
+	}
+	clientID, err := required("github_app.client_id", g.ClientID)
+	if err != nil {
+		return GitHubApp{}, err
+	}
+	if g.InstallationID == nil {
+		return GitHubApp{}, errors.New("github_app.installation_id is missing")
+	}
+	if *g.InstallationID < 1 {
+		return GitHubApp{}, fmt.Errorf("github_app.installation_id is %d, want at least 1", *g.InstallationID)
+	}
+	return GitHubApp{ClientID: clientID, InstallationID: *g.InstallationID}, nil
+}
+
+func (b *fileBitwarden) validate() (Bitwarden, error) {
+	if b == nil {
+		return Bitwarden{}, errors.New("bitwarden is missing")
+	}
+	secretID, err := required("bitwarden.secret_id", b.SecretID)
+	if err != nil {
+		return Bitwarden{}, err
+	}
+	if err := secrets.ValidateID(secretID); err != nil {
+		return Bitwarden{}, fmt.Errorf("bitwarden.secret_id: %w", err)
+	}
+	bwsPath, err := requiredPath("bitwarden.bws_path", b.BwsPath)
+	if err != nil {
+		return Bitwarden{}, err
+	}
+	return Bitwarden{SecretID: secretID, BwsPath: bwsPath}, nil
+}
+
+func (p *filePodman) validate() (Podman, error) {
+	if p == nil {
+		return Podman{}, errors.New("podman is missing")
+	}
+	path, err := requiredPath("podman.path", p.Path)
+	if err != nil {
+		return Podman{}, err
+	}
+	if len(p.Environment) == 0 {
+		return Podman{}, errors.New("podman.environment is missing or empty")
+	}
+	for _, entry := range p.Environment {
+		if name, _, found := strings.Cut(entry, "="); !found || name == "" {
+			return Podman{}, fmt.Errorf("podman.environment entry %q is not NAME=value", entry)
+		}
+	}
+	result := Podman{Path: path, Environment: p.Environment}
+	if p.Machine == nil || *p.Machine == "" {
+		if p.MachineIdleDelay != nil {
+			return Podman{}, errors.New("podman.machine_idle_delay is set without podman.machine")
+		}
+		return result, nil
+	}
+	result.Machine = *p.Machine
+	if result.MachineIdleDelay, err = requiredDuration("podman.machine_idle_delay", p.MachineIdleDelay); err != nil {
+		return Podman{}, err
+	}
+	return result, nil
+}
+
+func required(field string, value *string) (string, error) {
+	if value == nil || *value == "" {
+		return "", fmt.Errorf("%s is missing", field)
+	}
+	return *value, nil
+}
+
+func requiredPath(field string, value *string) (string, error) {
+	path, err := required(field, value)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s %q is not absolute", field, path)
+	}
+	return path, nil
+}
+
+func requiredDuration(field string, value *string) (time.Duration, error) {
+	text, err := required(field, value)
+	if err != nil {
+		return 0, err
+	}
+	delay, err := time.ParseDuration(text)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", field, err)
+	}
+	if delay <= 0 {
+		return 0, fmt.Errorf("%s is %s, want more than zero", field, text)
+	}
+	return delay, nil
+}
+
+func checkOrganizationURL(value string) error {
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return fmt.Errorf("organization_url %q: %w", value, err)
+	}
+	organization := strings.TrimPrefix(parsed.Path, "/")
+	if parsed.Scheme != "https" || parsed.Host != organizationHost || parsed.User != nil ||
+		parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery ||
+		!strings.HasPrefix(parsed.Path, "/") || !organizationPattern.MatchString(organization) {
+		return fmt.Errorf("organization_url %q is not https://%s/<organization>", value, organizationHost)
+	}
+	return nil
+}
+
+func checkArchitecture(value string) (sizeclass.Architecture, error) {
+	switch architecture := sizeclass.Architecture(value); architecture {
+	case sizeclass.ARM64, sizeclass.X64:
+		return architecture, nil
+	}
+	return "", fmt.Errorf("architecture %q is neither %s nor %s", value, sizeclass.ARM64, sizeclass.X64)
+}
+
+func checkImage(value string) error {
+	if !imagePattern.MatchString(value) {
+		return fmt.Errorf("image %q is not <registry>/<path>:<tag>", value)
+	}
+	if value[strings.LastIndex(value, ":")+1:] == floatingTag {
+		return fmt.Errorf("image %q is not pinned: tag %q moves", value, floatingTag)
+	}
+	return nil
+}
+
+// checkClasses validates the classes with the capacity pool, and the host with the runner name of each class.
+func checkClasses(maxima map[string]int, host string) (map[sizeclass.Name]int, error) {
+	limits := make(map[sizeclass.Name]int, len(maxima))
+	for class, maximum := range maxima {
+		limits[sizeclass.Name(class)] = maximum
+	}
+	if _, err := capacity.New(limits); err != nil {
+		return nil, fmt.Errorf("classes: %w", err)
+	}
+	for class := range limits {
+		// A zero reader gives a name of the final length; the suffix itself is not used.
+		if _, err := runnername.New(host, class, bytes.NewReader(make([]byte, 16))); err != nil {
+			return nil, fmt.Errorf("host: %w", err)
+		}
+	}
+	return limits, nil
+}

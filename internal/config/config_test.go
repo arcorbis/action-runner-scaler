@@ -1,0 +1,357 @@
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/arcorbis/action-runner-scaler/internal/sizeclass"
+)
+
+const validFile = `{
+  "organization_url": "https://github.com/example-org",
+  "runner_group": "default",
+  "host": "lab-1",
+  "architecture": "ARM64",
+  "image": "registry.example.test/example-org/runner:1.2.3",
+  "classes": {"small": 4, "large": 1},
+  "github_app": {"client_id": "Iv1.0123456789abcdef", "installation_id": 4242},
+  "bitwarden": {"secret_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "bws_path": "/opt/example/bin/bws"},
+  "bootstrap_token_path": "/etc/example/bootstrap-token",
+  "podman": {
+    "path": "/opt/example/bin/podman",
+    "environment": ["PATH=/usr/bin:/bin", "HOME=/home/runner"],
+    "machine": "example-machine",
+    "machine_idle_delay": "10m"
+  },
+  "runner_idle_delay": "30s"
+}`
+
+// document returns the valid file as a generic tree.
+func document(t *testing.T) map[string]any {
+	t.Helper()
+	var tree map[string]any
+	if err := json.Unmarshal([]byte(validFile), &tree); err != nil {
+		t.Fatalf("decode the valid file: %v", err)
+	}
+	return tree
+}
+
+// at returns the object holding the last element of the dotted path.
+func at(t *testing.T, tree map[string]any, path string) (map[string]any, string) {
+	t.Helper()
+	parts := strings.Split(path, ".")
+	for _, part := range parts[:len(parts)-1] {
+		next, ok := tree[part].(map[string]any)
+		if !ok {
+			t.Fatalf("path %q: %q is not an object", path, part)
+		}
+		tree = next
+	}
+	return tree, parts[len(parts)-1]
+}
+
+func write(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func encode(t *testing.T, tree map[string]any) string {
+	t.Helper()
+	content, err := json.Marshal(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}
+
+func loadString(t *testing.T, content string) (Config, error) {
+	t.Helper()
+	return Load(write(t, content))
+}
+
+func TestLoadReadsEveryField(t *testing.T) {
+	got, err := loadString(t, validFile)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := Config{
+		OrganizationURL:    "https://github.com/example-org",
+		RunnerGroup:        "default",
+		Host:               "lab-1",
+		Architecture:       sizeclass.ARM64,
+		Image:              "registry.example.test/example-org/runner:1.2.3",
+		Classes:            map[sizeclass.Name]int{"small": 4, "large": 1},
+		GitHubApp:          GitHubApp{ClientID: "Iv1.0123456789abcdef", InstallationID: 4242},
+		Bitwarden:          Bitwarden{SecretID: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", BwsPath: "/opt/example/bin/bws"},
+		BootstrapTokenPath: "/etc/example/bootstrap-token",
+		Podman: Podman{
+			Path:             "/opt/example/bin/podman",
+			Environment:      []string{"PATH=/usr/bin:/bin", "HOME=/home/runner"},
+			Machine:          "example-machine",
+			MachineIdleDelay: 10 * time.Minute,
+		},
+		RunnerIdleDelay: 30 * time.Second,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Load = %+v, want %+v", got, want)
+	}
+}
+
+func TestLoadAcceptsTheX64Architecture(t *testing.T) {
+	tree := document(t)
+	tree["architecture"] = "X64"
+	got, err := loadString(t, encode(t, tree))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Architecture != sizeclass.X64 {
+		t.Fatalf("Architecture = %q, want X64", got.Architecture)
+	}
+}
+
+func TestLoadWithoutMachineLeavesItEmpty(t *testing.T) {
+	tree := document(t)
+	podman := tree["podman"].(map[string]any)
+	delete(podman, "machine")
+	delete(podman, "machine_idle_delay")
+	got, err := loadString(t, encode(t, tree))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Podman.Machine != "" || got.Podman.MachineIdleDelay != 0 {
+		t.Fatalf("Podman machine = %q, %v, want none", got.Podman.Machine, got.Podman.MachineIdleDelay)
+	}
+}
+
+func TestLoadRefusesUnknownFields(t *testing.T) {
+	for _, path := range []string{"extra", "github_app.extra", "bitwarden.extra", "podman.extra"} {
+		t.Run(path, func(t *testing.T) {
+			tree := document(t)
+			object, key := at(t, tree, path)
+			object[key] = "value"
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), "extra") {
+				t.Fatalf("Load error = %v, want one naming the unknown field", err)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesAMissingRequiredField(t *testing.T) {
+	paths := []string{
+		"organization_url", "runner_group", "host", "architecture", "image", "classes",
+		"github_app", "github_app.client_id", "github_app.installation_id",
+		"bitwarden", "bitwarden.secret_id", "bitwarden.bws_path",
+		"bootstrap_token_path", "podman", "podman.path", "podman.environment",
+		"runner_idle_delay",
+	}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			tree := document(t)
+			object, key := at(t, tree, path)
+			delete(object, key)
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), key) {
+				t.Fatalf("Load error = %v, want one naming %q", err, key)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesAnEmptyRequiredField(t *testing.T) {
+	paths := []string{
+		"organization_url", "runner_group", "host", "architecture", "image",
+		"github_app.client_id", "bitwarden.secret_id", "bitwarden.bws_path",
+		"bootstrap_token_path", "podman.path", "runner_idle_delay",
+	}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			tree := document(t)
+			object, key := at(t, tree, path)
+			object[key] = ""
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), key) {
+				t.Fatalf("Load error = %v, want one naming %q", err, key)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesAnInvalidValue(t *testing.T) {
+	cases := []struct {
+		name  string
+		path  string
+		value any
+		want  string
+	}{
+		{"relative bws path", "bitwarden.bws_path", "bin/bws", "bws_path"},
+		{"relative token path", "bootstrap_token_path", "token", "bootstrap_token_path"},
+		{"relative podman path", "podman.path", "podman", "podman.path"},
+		{"unknown architecture", "architecture", "ARM", "architecture"},
+		{"lower case architecture", "architecture", "arm64", "architecture"},
+		{"bad runner delay", "runner_idle_delay", "soon", "runner_idle_delay"},
+		{"runner delay without unit", "runner_idle_delay", "30", "runner_idle_delay"},
+		{"zero runner delay", "runner_idle_delay", "0s", "runner_idle_delay"},
+		{"negative runner delay", "runner_idle_delay", "-1m", "runner_idle_delay"},
+		{"runner delay as number", "runner_idle_delay", 30, "runner_idle_delay"},
+		{"bad machine delay", "podman.machine_idle_delay", "later", "machine_idle_delay"},
+		{"zero machine delay", "podman.machine_idle_delay", "0s", "machine_idle_delay"},
+		{"zero maximum", "classes", map[string]any{"small": 0}, "small"},
+		{"negative maximum", "classes", map[string]any{"small": -1}, "small"},
+		{"unknown class", "classes", map[string]any{"huge": 1}, "huge"},
+		{"no class", "classes", map[string]any{}, "classes"},
+		{"upper case host", "host", "Lab-1", "host"},
+		{"host with a dot", "host", "lab.1", "host"},
+		{"host too long for a name", "host", strings.Repeat("a", 60), "host"},
+		{"secret id not a UUID", "bitwarden.secret_id", "invented", "secret_id"},
+		{"zero installation id", "github_app.installation_id", 0, "installation_id"},
+		{"negative installation id", "github_app.installation_id", -3, "installation_id"},
+		{"empty environment", "podman.environment", []any{}, "environment"},
+		{"environment entry without a name", "podman.environment", []any{"=value"}, "environment"},
+		{"environment entry without equal sign", "podman.environment", []any{"PATH"}, "environment"},
+		{"runner group not a string", "runner_group", 3, "runner_group"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tree := document(t)
+			object, key := at(t, tree, c.path)
+			object[key] = c.value
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("Load error = %v, want one naming %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestLoadChecksTheHostAgainstEveryClass(t *testing.T) {
+	// 49 characters fit `<host>-small-<8 hex>`; 50 do not.
+	tree := document(t)
+	tree["classes"] = map[string]any{"small": 1}
+	tree["host"] = strings.Repeat("a", 49)
+	if _, err := loadString(t, encode(t, tree)); err != nil {
+		t.Fatalf("Load with a host of 49 characters: %v", err)
+	}
+	tree["host"] = strings.Repeat("a", 50)
+	if _, err := loadString(t, encode(t, tree)); err == nil {
+		t.Fatal("Load accepted a host that makes a runner name too long")
+	}
+}
+
+func TestLoadRefusesAnInvalidOrganizationURL(t *testing.T) {
+	cases := map[string]string{
+		"http":             "http://github.com/example-org",
+		"other host":       "https://example.test/example-org",
+		"no organization":  "https://github.com",
+		"trailing slash":   "https://github.com/example-org/",
+		"repository path":  "https://github.com/example-org/repo",
+		"empty query":      "https://github.com/example-org?",
+		"query":            "https://github.com/example-org?x=1",
+		"fragment":         "https://github.com/example-org#x",
+		"user info":        "https://user@github.com/example-org",
+		"port":             "https://github.com:8443/example-org",
+		"not a URL":        "example-org",
+		"space in the org": "https://github.com/example org",
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			tree := document(t)
+			tree["organization_url"] = value
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), "organization_url") {
+				t.Fatalf("Load error = %v, want one naming organization_url", err)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesAnImageNotPinnedByTag(t *testing.T) {
+	cases := map[string]string{
+		"no tag":           "registry.example.test/example-org/runner",
+		"latest":           "registry.example.test/example-org/runner:latest",
+		"empty tag":        "registry.example.test/example-org/runner:",
+		"digest only":      "registry.example.test/example-org/runner@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"tag and digest":   "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"no registry":      "runner:1.2.3",
+		"space":            "registry.example.test/example-org/runner:1 2",
+		"port without tag": "registry.example.test:5000/runner",
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			tree := document(t)
+			tree["image"] = value
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), "image") {
+				t.Fatalf("Load error = %v, want one naming image", err)
+			}
+		})
+	}
+}
+
+func TestLoadAcceptsAnImageWithARegistryPort(t *testing.T) {
+	tree := document(t)
+	tree["image"] = "registry.example.test:5000/runner:v1"
+	if _, err := loadString(t, encode(t, tree)); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+}
+
+func TestLoadRefusesAMachineWithoutIdleDelay(t *testing.T) {
+	tree := document(t)
+	delete(tree["podman"].(map[string]any), "machine_idle_delay")
+	_, err := loadString(t, encode(t, tree))
+	if err == nil || !strings.Contains(err.Error(), "machine_idle_delay") {
+		t.Fatalf("Load error = %v, want one naming machine_idle_delay", err)
+	}
+}
+
+func TestLoadRefusesAnIdleDelayWithoutMachine(t *testing.T) {
+	tree := document(t)
+	delete(tree["podman"].(map[string]any), "machine")
+	_, err := loadString(t, encode(t, tree))
+	if err == nil || !strings.Contains(err.Error(), "machine") {
+		t.Fatalf("Load error = %v, want one naming machine", err)
+	}
+}
+
+func TestLoadRefusesBadFiles(t *testing.T) {
+	cases := map[string]string{
+		"empty":         "",
+		"not JSON":      "organization_url: x",
+		"array":         "[]",
+		"trailing data": validFile + validFile,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := loadString(t, content); err == nil {
+				t.Fatal("Load accepted the file")
+			}
+		})
+	}
+}
+
+func TestLoadNamesTheFileItCannotRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "absent.json")
+	_, err := Load(path)
+	if err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("Load error = %v, want one naming %q", err, path)
+	}
+}
+
+func TestLoadRefusesAnEmptyMachineWithAnIdleDelay(t *testing.T) {
+	tree := document(t)
+	tree["podman"].(map[string]any)["machine"] = ""
+	_, err := loadString(t, encode(t, tree))
+	if err == nil || !strings.Contains(err.Error(), "machine") {
+		t.Fatalf("Load error = %v, want one naming machine", err)
+	}
+}
