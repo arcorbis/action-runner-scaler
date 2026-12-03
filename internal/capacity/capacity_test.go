@@ -214,32 +214,36 @@ func TestAFullClassDoesNotBlockAnother(t *testing.T) {
 }
 
 func TestReleaseTwiceFreesOnePlace(t *testing.T) {
-	p, err := New(map[sizeclass.Name]int{"small": 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := mustAcquire(t, p, "small")
-	mustAcquire(t, p, "small")
+	synctest.Test(t, func(t *testing.T) {
+		p, err := New(map[sizeclass.Name]int{"small": 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := mustAcquire(t, p, "small")
+		mustAcquire(t, p, "small")
 
-	first()
-	first()
-	first()
-	if got := mustFree(t, p, "small"); got != 1 {
-		t.Fatalf("Free = %d after one place was released three times, want 1", got)
-	}
+		first()
+		first()
+		first()
+		if got := mustFree(t, p, "small"); got != 1 {
+			t.Fatalf("Free = %d after one place was released three times, want 1", got)
+		}
+	})
 }
 
 func TestReleaseTwiceNeverRaisesFreeAboveTheMaximum(t *testing.T) {
-	p, err := New(map[sizeclass.Name]int{"small": 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	release := mustAcquire(t, p, "small")
-	release()
-	release()
-	if got := mustFree(t, p, "small"); got != 1 {
-		t.Fatalf("Free = %d, want 1", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p, err := New(map[sizeclass.Name]int{"small": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := mustAcquire(t, p, "small")
+		release()
+		release()
+		if got := mustFree(t, p, "small"); got != 1 {
+			t.Fatalf("Free = %d, want 1", got)
+		}
+	})
 }
 
 func TestAClassAbsentFromTheMapIsNotServed(t *testing.T) {
@@ -264,7 +268,11 @@ func TestAbsentClassIsRefusedBeforeTheContextIsRead(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := p.Acquire(ctx, "large"); err == nil || !strings.Contains(err.Error(), "large") {
+	_, err = p.Acquire(ctx, "large")
+	if err == nil || !strings.Contains(err.Error(), "large") {
 		t.Fatalf("Acquire error = %v, want one naming the class", err)
+	}
+	if errors.Is(err, context.Canceled) {
+		t.Fatalf("Acquire error = %v, want the class refused before the context is read", err)
 	}
 }
