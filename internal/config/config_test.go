@@ -17,7 +17,7 @@ const validFile = `{
   "runner_group": "default",
   "host": "lab-1",
   "architecture": "ARM64",
-  "image": "registry.example.test/example-org/runner:1.2.3",
+  "image": "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "classes": {"small": 4, "large": 1},
   "github_app": {"client_id": "Iv1.0123456789abcdef", "installation_id": 4242},
   "bitwarden": {"secret_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "bws_path": "/opt/example/bin/bws"},
@@ -88,7 +88,7 @@ func TestLoadReadsEveryField(t *testing.T) {
 		RunnerGroup:        "default",
 		Host:               "lab-1",
 		Architecture:       sizeclass.ARM64,
-		Image:              "registry.example.test/example-org/runner:1.2.3",
+		Image:              "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		Classes:            map[sizeclass.Name]int{"small": 4, "large": 1},
 		GitHubApp:          GitHubApp{ClientID: "Iv1.0123456789abcdef", InstallationID: 4242},
 		Bitwarden:          Bitwarden{SecretID: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", BwsPath: "/opt/example/bin/bws"},
@@ -274,16 +274,30 @@ func TestLoadRefusesAnInvalidOrganizationURL(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesAnImageNotPinnedByTag(t *testing.T) {
+func TestLoadRefusesAnImageNotPinnedByTagAndDigest(t *testing.T) {
+	const base = "registry.example.test/example-org/runner"
+	const hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cases := map[string]string{
-		"no tag":           "registry.example.test/example-org/runner",
-		"latest":           "registry.example.test/example-org/runner:latest",
-		"empty tag":        "registry.example.test/example-org/runner:",
-		"digest only":      "registry.example.test/example-org/runner@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		"tag and digest":   "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		"no registry":      "runner:1.2.3",
-		"space":            "registry.example.test/example-org/runner:1 2",
-		"port without tag": "registry.example.test:5000/runner",
+		"no tag":               base,
+		"tag without digest":   base + ":1.2.3",
+		"latest":               base + ":latest",
+		"latest with digest":   base + ":latest@sha256:" + hex,
+		"empty tag":            base + ":",
+		"digest without tag":   base + "@sha256:" + hex,
+		"digest of 63 hex":     base + ":1.2.3@sha256:" + hex[1:],
+		"digest of 65 hex":     base + ":1.2.3@sha256:" + hex + "0",
+		"upper-case hex":       base + ":1.2.3@sha256:" + strings.ToUpper(hex),
+		"another algorithm":    base + ":1.2.3@sha512:" + hex,
+		"empty digest":         base + ":1.2.3@",
+		"empty hex":            base + ":1.2.3@sha256:",
+		"no registry":          "runner:1.2.3@sha256:" + hex,
+		"space":                base + ":1 2@sha256:" + hex,
+		"port without tag":     "registry.example.test:5000/runner@sha256:" + hex,
+		"trailing text":        base + ":1.2.3@sha256:" + hex + "x",
+		"leading text":         " " + base + ":1.2.3@sha256:" + hex,
+		"two digests":          base + ":1.2.3@sha256:" + hex + "@sha256:" + hex,
+		"non-hex digit":        base + ":1.2.3@sha256:g" + hex[1:],
+		"upper-case algorithm": base + ":1.2.3@SHA256:" + hex,
 	}
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -297,9 +311,17 @@ func TestLoadRefusesAnImageNotPinnedByTag(t *testing.T) {
 	}
 }
 
+func TestLoadAcceptsAnImageWithTagAndDigest(t *testing.T) {
+	tree := document(t)
+	tree["image"] = "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if _, err := loadString(t, encode(t, tree)); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+}
+
 func TestLoadAcceptsAnImageWithARegistryPort(t *testing.T) {
 	tree := document(t)
-	tree["image"] = "registry.example.test:5000/runner:v1"
+	tree["image"] = "registry.example.test:5000/runner:v1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	if _, err := loadString(t, encode(t, tree)); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -353,5 +375,23 @@ func TestLoadRefusesAnEmptyMachineWithAnIdleDelay(t *testing.T) {
 	_, err := loadString(t, encode(t, tree))
 	if err == nil || !strings.Contains(err.Error(), "machine") {
 		t.Fatalf("Load error = %v, want one naming machine", err)
+	}
+}
+
+func TestREADMEExampleLoads(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatalf("read README: %v", err)
+	}
+	_, after, found := strings.Cut(string(readme), "```json\n")
+	if !found {
+		t.Fatal("README holds no json example")
+	}
+	example, _, found := strings.Cut(after, "```")
+	if !found {
+		t.Fatal("README json example is not closed")
+	}
+	if _, err := loadString(t, example); err != nil {
+		t.Fatalf("Load of the README example: %v", err)
 	}
 }

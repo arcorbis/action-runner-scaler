@@ -21,8 +21,8 @@ import (
 
 var (
 	organizationPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$`)
-	// imagePattern is `<registry>[:<port>]/<path>:<tag>`.
-	imagePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?/[a-z0-9]+([._/-][a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+	// imagePattern is `<registry>[:<port>]/<path>:<tag>@sha256:<64 lowercase hex>`.
+	imagePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?/[a-z0-9]+([._/-][a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}$`)
 )
 
 const (
@@ -37,7 +37,7 @@ type Config struct {
 	RunnerGroup     string
 	Host            string
 	Architecture    sizeclass.Architecture
-	// Image is the runner image, pinned by tag.
+	// Image is the runner image, pinned by tag and digest.
 	Image string
 	// Classes maps a size class to the maximum number of runners at once.
 	Classes            map[sizeclass.Name]int
@@ -298,9 +298,10 @@ func checkArchitecture(value string) (sizeclass.Architecture, error) {
 
 func checkImage(value string) error {
 	if !imagePattern.MatchString(value) {
-		return fmt.Errorf("image %q is not <registry>/<path>:<tag>", value)
+		return fmt.Errorf("image %q is not <registry>/<path>:<tag>@sha256:<64 lowercase hex>", value)
 	}
-	if value[strings.LastIndex(value, ":")+1:] == floatingTag {
+	named, _, _ := strings.Cut(value, "@")
+	if named[strings.LastIndex(named, ":")+1:] == floatingTag {
 		return fmt.Errorf("image %q is not pinned: tag %q moves", value, floatingTag)
 	}
 	return nil

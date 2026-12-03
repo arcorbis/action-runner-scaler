@@ -93,7 +93,7 @@ func writeConfig(t *testing.T, tokenPath string, classes map[string]int, machine
 		"runner_group":         scaleset.DefaultRunnerGroup,
 		"host":                 "invented-host",
 		"architecture":         "ARM64",
-		"image":                "registry.invented/runner:1.0.0",
+		"image":                "registry.invented/runner:1.0.0@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 		"classes":              classes,
 		"github_app":           map[string]any{"client_id": "Iv1.invented", "installation_id": 7},
 		"bitwarden":            map[string]any{"secret_id": secretID, "bws_path": "/opt/invented/bws"},
