@@ -1,0 +1,196 @@
+package scaler
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"sync/atomic"
+
+	"github.com/actions/scaleset"
+	"github.com/actions/scaleset/listener"
+
+	"github.com/arcorbis/action-runner-scaler/internal/capacity"
+	"github.com/arcorbis/action-runner-scaler/internal/containerspec"
+	"github.com/arcorbis/action-runner-scaler/internal/runnername"
+	"github.com/arcorbis/action-runner-scaler/internal/sizeclass"
+)
+
+// Jobs acquires the jobs a scale set is offered. scaleset's session client satisfies it.
+type Jobs interface {
+	AcquireJobs(ctx context.Context, requestIDs []int64) ([]int64, error)
+}
+
+// Configs issues just-in-time runner configurations. *scaleset.Client satisfies it.
+type Configs interface {
+	GenerateJitRunnerConfig(ctx context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, scaleSetID int) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
+}
+
+// Runtime runs one container. Run returns once the container is started; exited is closed when it ends.
+type Runtime interface {
+	Run(ctx context.Context, invocation containerspec.Invocation) (exited <-chan struct{}, err error)
+}
+
+// Config holds what a Scaler needs. Every field but Random and Logger is required.
+type Config struct {
+	Host       string
+	Class      sizeclass.Class
+	Image      string
+	ScaleSetID int
+	Jobs       Jobs
+	Configs    Configs
+	Runtime    Runtime
+	Places     *capacity.Pool
+	// Random is the source of the runner name suffix. Nil reads from the system random generator.
+	Random io.Reader
+	// Logger receives one record per runner start and exit. Nil discards them.
+	Logger *slog.Logger
+}
+
+// Scaler starts a runner container of one size class for each job assigned to its scale set.
+// It never stops a container: a runner exits after its one job.
+type Scaler struct {
+	config  Config
+	logger  *slog.Logger
+	running atomic.Int64
+	// desired is the last TotalAssignedJobs seen. Scale is never called concurrently, so it needs no lock.
+	desired int
+}
+
+var _ listener.Scaler = (*Scaler)(nil)
+
+// New returns a scaler, or an error naming the field that is missing or invalid.
+func New(config Config) (*Scaler, error) {
+	switch {
+	case config.Host == "":
+		return nil, errors.New("Host is missing")
+	case config.Class.Name == "":
+		return nil, errors.New("Class is missing")
+	case config.Image == "":
+		return nil, errors.New("Image is missing")
+	case config.ScaleSetID < 1:
+		return nil, fmt.Errorf("ScaleSetID is %d, want at least 1", config.ScaleSetID)
+	case config.Jobs == nil:
+		return nil, errors.New("Jobs is missing")
+	case config.Configs == nil:
+		return nil, errors.New("Configs is missing")
+	case config.Runtime == nil:
+		return nil, errors.New("Runtime is missing")
+	case config.Places == nil:
+		return nil, errors.New("Places is missing")
+	}
+	if _, err := runnername.New(config.Host, config.Class.Name, zeroes{}); err != nil {
+		return nil, fmt.Errorf("Host is invalid: %w", err)
+	}
+	logger := config.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &Scaler{config: config, logger: logger}, nil
+}
+
+// Running returns the number of runner containers started and not yet exited.
+func (s *Scaler) Running() int {
+	return int(s.running.Load())
+}
+
+// Scale acquires the jobs of the message, then starts runners until Running reaches the number of jobs assigned.
+// A full size class ends the starting without an error: a later message starts the rest.
+func (s *Scaler) Scale(ctx context.Context, message *scaleset.RunnerScaleSetMessage) error {
+	if message != nil {
+		if err := s.acquire(ctx, message); err != nil {
+			return err
+		}
+		if message.Statistics != nil {
+			s.desired = message.Statistics.TotalAssignedJobs
+		}
+	}
+	for s.Running() < s.desired {
+		started, err := s.start(ctx)
+		if err != nil {
+			return err
+		}
+		if !started {
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *Scaler) acquire(ctx context.Context, message *scaleset.RunnerScaleSetMessage) error {
+	if len(message.JobAvailableMessages) == 0 {
+		return nil
+	}
+	requestIDs := make([]int64, 0, len(message.JobAvailableMessages))
+	for _, job := range message.JobAvailableMessages {
+		requestIDs = append(requestIDs, job.RunnerRequestID)
+	}
+	if _, err := s.config.Jobs.AcquireJobs(ctx, requestIDs); err != nil {
+		return fmt.Errorf("acquire jobs: %w", err)
+	}
+	return nil
+}
+
+// start runs one runner container. It reports false, without an error, when the size class is full.
+func (s *Scaler) start(ctx context.Context) (started bool, err error) {
+	class := s.config.Class
+	release, err := s.config.Places.TryAcquire(class.Name)
+	if errors.Is(err, capacity.ErrFull) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	name, err := runnername.New(s.config.Host, class.Name, s.config.Random)
+	if err != nil {
+		release()
+		return false, fmt.Errorf("name a runner: %w", err)
+	}
+	exited, err := s.launch(ctx, name)
+	if err != nil {
+		release()
+		return false, fmt.Errorf("start runner %s: %w", name, err)
+	}
+	s.running.Add(1)
+	s.logger.Info("runner started", slog.String("name", name), slog.String("class", string(class.Name)))
+	go func() {
+		<-exited
+		s.running.Add(-1)
+		release()
+		s.logger.Info("runner exited", slog.String("name", name), slog.String("class", string(class.Name)))
+	}()
+	return true, nil
+}
+
+func (s *Scaler) launch(ctx context.Context, name string) (<-chan struct{}, error) {
+	config, err := s.config.Configs.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name}, s.config.ScaleSetID)
+	if err != nil {
+		return nil, fmt.Errorf("generate the JIT configuration: %w", err)
+	}
+	if config == nil {
+		return nil, errors.New("generate the JIT configuration: the service returned none")
+	}
+	invocation, err := containerspec.Build(containerspec.Request{
+		Class:      s.config.Class,
+		Image:      s.config.Image,
+		RunnerName: name,
+		JITConfig:  config.EncodedJITConfig,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("build the container invocation: %w", err)
+	}
+	exited, err := s.config.Runtime.Run(ctx, invocation)
+	if err != nil {
+		return nil, fmt.Errorf("run the container: %w", err)
+	}
+	return exited, nil
+}
+
+// zeroes is a source of zero bytes, used to check the host name once.
+type zeroes struct{}
+
+func (zeroes) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
