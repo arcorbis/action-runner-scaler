@@ -17,6 +17,6 @@ const (
 	pytestWorkersName    = "PYTEST_XDIST_AUTO_NUM_WORKERS"
 	securityOption       = "no-new-privileges"
 	droppedCapability    = "ALL"
-	tmpfsOptions         = "rw,exec,nosuid"
+	tmpfsOptions         = "rw,exec,nosuid,mode=1777"
 	runnerNameCharset    = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
 )

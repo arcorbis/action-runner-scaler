@@ -47,9 +47,9 @@ func TestBuildLimitsTheContainerToItsClass(t *testing.T) {
 		memory string
 		work   string
 	}{
-		{"small", "1", "1024m", "/home/runner/_work:rw,exec,nosuid,size=512m"},
-		{"medium", "2", "4096m", "/home/runner/_work:rw,exec,nosuid,size=2048m"},
-		{"large", "4", "8192m", "/home/runner/_work:rw,exec,nosuid,size=4096m"},
+		{"small", "1", "1024m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=512m"},
+		{"medium", "2", "4096m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=2048m"},
+		{"large", "4", "8192m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=4096m"},
 	}
 	for _, c := range cases {
 		t.Run(c.class, func(t *testing.T) {
@@ -91,6 +91,9 @@ func TestBuildAllowsExecutionInEveryTmpfs(t *testing.T) {
 			}
 			if !slices.Contains(list, "nosuid") {
 				t.Errorf("%s: tmpfs %q allows set-user-ID files", class.Name, value)
+			}
+			if !slices.Contains(list, "mode=1777") {
+				t.Errorf("%s: tmpfs %q is not writable by the runner user", class.Name, value)
 			}
 			if slices.Contains(list, "noexec") {
 				t.Errorf("%s: tmpfs %q forbids execution", class.Name, value)
