@@ -47,9 +47,9 @@ func TestBuildLimitsTheContainerToItsClass(t *testing.T) {
 		memory string
 		work   string
 	}{
-		{"small", "1", "1024m", "/home/runner/_work:rw,nosuid,size=512m"},
-		{"medium", "2", "4096m", "/home/runner/_work:rw,nosuid,size=2048m"},
-		{"large", "4", "8192m", "/home/runner/_work:rw,nosuid,size=4096m"},
+		{"small", "1", "1024m", "/home/runner/_work:rw,exec,nosuid,size=512m"},
+		{"medium", "2", "4096m", "/home/runner/_work:rw,exec,nosuid,size=2048m"},
+		{"large", "4", "8192m", "/home/runner/_work:rw,exec,nosuid,size=4096m"},
 	}
 	for _, c := range cases {
 		t.Run(c.class, func(t *testing.T) {
@@ -67,6 +67,38 @@ func TestBuildLimitsTheContainerToItsClass(t *testing.T) {
 				t.Errorf("no tmpfs %q in %v", c.work, arguments)
 			}
 		})
+	}
+}
+
+func TestBuildAllowsExecutionInEveryTmpfs(t *testing.T) {
+	for _, class := range sizeclass.All() {
+		arguments := build(t, string(class.Name)).Arguments
+		mounts := 0
+		for index, argument := range arguments {
+			if argument != "--tmpfs" || index+1 >= len(arguments) {
+				continue
+			}
+			mounts++
+			value := arguments[index+1]
+			_, options, found := strings.Cut(value, ":")
+			if !found {
+				t.Errorf("%s: tmpfs %q has no options", class.Name, value)
+				continue
+			}
+			list := strings.Split(options, ",")
+			if !slices.Contains(list, "exec") {
+				t.Errorf("%s: tmpfs %q does not allow execution", class.Name, value)
+			}
+			if !slices.Contains(list, "nosuid") {
+				t.Errorf("%s: tmpfs %q allows set-user-ID files", class.Name, value)
+			}
+			if slices.Contains(list, "noexec") {
+				t.Errorf("%s: tmpfs %q forbids execution", class.Name, value)
+			}
+		}
+		if mounts != 3 {
+			t.Errorf("%s: %d tmpfs mounts, want 3", class.Name, mounts)
+		}
 	}
 }
 
