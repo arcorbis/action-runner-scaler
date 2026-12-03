@@ -11,6 +11,7 @@ jobs:
     name: release-please
     runs-on: ubuntu-latest
     outputs:
+      release-created: ${{ steps.release.outputs.release-created }}
       pull-request-number: ${{ steps.release.outputs.pull-request-number }}
     steps:
       - name: Release
@@ -37,3 +38,16 @@ jobs:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           pull-request-number: ${{ needs.release-please.outputs.pull-request-number }}
+  merge-back:
+    name: merge the release back into develop
+    needs: release-please
+    if: needs.release-please.outputs.release-created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Merge back
+        uses: arcorbis/actions/merge-back@v1.2.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
