@@ -1,5 +1,8 @@
 package containerspec
 
+// ClassLabel is the label that names the size class of a runner container.
+const ClassLabel = "action-runner-scaler.class"
+
 const (
 	runnerUser           = "runner"
 	workDirectory        = "/home/runner/_work"
@@ -12,7 +15,6 @@ const (
 	logMaximumSize       = "max-size=10m"
 	jitConfigVariable    = "ACTIONS_RUNNER_INPUT_JITCONFIG"
 	pytestWorkersName    = "PYTEST_XDIST_AUTO_NUM_WORKERS"
-	classLabelName       = "action-runner-scaler.class"
 	securityOption       = "no-new-privileges"
 	droppedCapability    = "ALL"
 	tmpfsOptions         = "rw,nosuid"

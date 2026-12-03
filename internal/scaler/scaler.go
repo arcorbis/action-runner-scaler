@@ -27,9 +27,16 @@ type Configs interface {
 	GenerateJitRunnerConfig(ctx context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, scaleSetID int) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
 }
 
-// Runtime runs one container. Run returns once the container is started; exited is closed when it ends.
+// Runtime runs and supervises the runner containers.
 type Runtime interface {
+	// Run returns once the container is started; exited is closed when it ends.
 	Run(ctx context.Context, invocation containerspec.Invocation) (exited <-chan struct{}, err error)
+	// Stop removes the container of that name, running or not. A missing container is no error.
+	Stop(ctx context.Context, name string) error
+	// Wait returns a channel that is closed when the container of that name is gone.
+	Wait(ctx context.Context, name string) (<-chan struct{}, error)
+	// List returns the names of the containers of a size class, running or not.
+	List(ctx context.Context, class sizeclass.Name) ([]string, error)
 }
 
 // Config holds what a Scaler needs. Every field but Random and Logger is required.
