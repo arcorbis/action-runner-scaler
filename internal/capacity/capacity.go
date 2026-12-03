@@ -1,13 +1,15 @@
 package capacity
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/arcorbis/action-runner-scaler/internal/sizeclass"
 )
+
+// ErrFull is the error of a class whose places are all taken.
+var ErrFull = errors.New("no free place")
 
 // Pool counts the runners of each size class against the maximum of the class.
 type Pool struct {
@@ -33,19 +35,17 @@ func New(limits map[sizeclass.Name]int) (*Pool, error) {
 	return &Pool{places: places}, nil
 }
 
-// Acquire waits for a free place in the class and returns the function that gives it back.
-func (p *Pool) Acquire(ctx context.Context, class sizeclass.Name) (release func(), err error) {
+// TryAcquire takes a place in the class without waiting and returns the function that gives it back.
+// A full class fails with an error wrapping ErrFull.
+func (p *Pool) TryAcquire(class sizeclass.Name) (release func(), err error) {
 	places, err := p.class(class)
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("acquire a place of class %q: %w", class, err)
-	}
 	select {
 	case places <- struct{}{}:
-	case <-ctx.Done():
-		return nil, fmt.Errorf("acquire a place of class %q: %w", class, ctx.Err())
+	default:
+		return nil, fmt.Errorf("acquire a place of class %q: %w", class, ErrFull)
 	}
 	var once sync.Once
 	return func() { once.Do(func() { <-places }) }, nil
