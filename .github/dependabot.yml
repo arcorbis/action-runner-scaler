@@ -23,6 +23,7 @@ updates:
       interval: daily
     cooldown:
       default-days: 7
+      exclude: ["arcorbis/actions"]
     groups:
       actions:
         patterns: ["*"]
