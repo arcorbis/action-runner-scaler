@@ -100,47 +100,51 @@ func TestFreeFollowsAcquireAndRelease(t *testing.T) {
 }
 
 func TestTryAcquireOnAFullClassFailsWithErrFull(t *testing.T) {
-	p, err := New(map[sizeclass.Name]int{"small": 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustAcquire(t, p, "small")
-	mustAcquire(t, p, "small")
+	synctest.Test(t, func(t *testing.T) {
+		p, err := New(map[sizeclass.Name]int{"small": 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustAcquire(t, p, "small")
+		mustAcquire(t, p, "small")
 
-	for range 5 {
-		release, err := p.TryAcquire("small")
-		if !errors.Is(err, ErrFull) {
-			t.Fatalf("TryAcquire error = %v, want one wrapping ErrFull", err)
+		for range 5 {
+			release, err := p.TryAcquire("small")
+			if !errors.Is(err, ErrFull) {
+				t.Fatalf("TryAcquire error = %v, want one wrapping ErrFull", err)
+			}
+			if !strings.Contains(err.Error(), "small") {
+				t.Fatalf("TryAcquire error = %q, want one naming the class", err)
+			}
+			if release != nil {
+				t.Fatal("TryAcquire returned a release function with an error")
+			}
+			if got := mustFree(t, p, "small"); got != 0 {
+				t.Fatalf("Free = %d, want 0", got)
+			}
 		}
-		if !strings.Contains(err.Error(), "small") {
-			t.Fatalf("TryAcquire error = %q, want one naming the class", err)
-		}
-		if release != nil {
-			t.Fatal("TryAcquire returned a release function with an error")
-		}
-		if got := mustFree(t, p, "small"); got != 0 {
-			t.Fatalf("Free = %d, want 0", got)
-		}
-	}
+	})
 }
 
 func TestTryAcquireSucceedsAgainAfterARelease(t *testing.T) {
-	p, err := New(map[sizeclass.Name]int{"small": 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	release := mustAcquire(t, p, "small")
-	if _, err := p.TryAcquire("small"); !errors.Is(err, ErrFull) {
-		t.Fatalf("TryAcquire error = %v, want one wrapping ErrFull", err)
-	}
-	release()
-	if got := mustFree(t, p, "small"); got != 1 {
-		t.Fatalf("Free = %d after the release, want 1", got)
-	}
-	mustAcquire(t, p, "small")
-	if got := mustFree(t, p, "small"); got != 0 {
-		t.Fatalf("Free = %d after the second acquire, want 0", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p, err := New(map[sizeclass.Name]int{"small": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := mustAcquire(t, p, "small")
+		if _, err := p.TryAcquire("small"); !errors.Is(err, ErrFull) {
+			t.Fatalf("TryAcquire error = %v, want one wrapping ErrFull", err)
+		}
+		release()
+		if got := mustFree(t, p, "small"); got != 1 {
+			t.Fatalf("Free = %d after the release, want 1", got)
+		}
+		mustAcquire(t, p, "small")
+		if got := mustFree(t, p, "small"); got != 0 {
+			t.Fatalf("Free = %d after the second acquire, want 0", got)
+		}
+	})
 }
 
 func TestTryAcquireReturnsAtOnceOnAFullClass(t *testing.T) {
@@ -164,22 +168,24 @@ func TestTryAcquireReturnsAtOnceOnAFullClass(t *testing.T) {
 }
 
 func TestAFullClassDoesNotAffectAnother(t *testing.T) {
-	p, err := New(map[sizeclass.Name]int{"small": 1, "large": 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustAcquire(t, p, "small")
+	synctest.Test(t, func(t *testing.T) {
+		p, err := New(map[sizeclass.Name]int{"small": 1, "large": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustAcquire(t, p, "small")
 
-	if _, err := p.TryAcquire("small"); !errors.Is(err, ErrFull) {
-		t.Fatalf("TryAcquire(small) error = %v, want one wrapping ErrFull", err)
-	}
-	mustAcquire(t, p, "large")
-	if got := mustFree(t, p, "large"); got != 0 {
-		t.Fatalf("Free(large) = %d, want 0", got)
-	}
-	if got := mustFree(t, p, "small"); got != 0 {
-		t.Fatalf("Free(small) = %d, want 0", got)
-	}
+		if _, err := p.TryAcquire("small"); !errors.Is(err, ErrFull) {
+			t.Fatalf("TryAcquire(small) error = %v, want one wrapping ErrFull", err)
+		}
+		mustAcquire(t, p, "large")
+		if got := mustFree(t, p, "large"); got != 0 {
+			t.Fatalf("Free(large) = %d, want 0", got)
+		}
+		if got := mustFree(t, p, "small"); got != 0 {
+			t.Fatalf("Free(small) = %d, want 0", got)
+		}
+	})
 }
 
 func TestReleaseTwiceFreesOnePlace(t *testing.T) {
@@ -238,40 +244,42 @@ func TestAClassAbsentFromTheMapIsNotServed(t *testing.T) {
 }
 
 func TestConcurrentTryAcquireTakesExactlyTheMaximum(t *testing.T) {
-	const maximum, callers = 7, 100
-	p, err := New(map[sizeclass.Name]int{"medium": maximum})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var taken, full atomic.Int64
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	for range callers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			_, err := p.TryAcquire("medium")
-			switch {
-			case err == nil:
-				taken.Add(1)
-			case errors.Is(err, ErrFull):
-				full.Add(1)
-			default:
-				t.Errorf("TryAcquire: %v", err)
-			}
-		}()
-	}
-	close(start)
-	wg.Wait()
+	synctest.Test(t, func(t *testing.T) {
+		const maximum, callers = 7, 100
+		p, err := New(map[sizeclass.Name]int{"medium": maximum})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var taken, full atomic.Int64
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range callers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, err := p.TryAcquire("medium")
+				switch {
+				case err == nil:
+					taken.Add(1)
+				case errors.Is(err, ErrFull):
+					full.Add(1)
+				default:
+					t.Errorf("TryAcquire: %v", err)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
 
-	if got := taken.Load(); got != maximum {
-		t.Fatalf("%d callers took a place, want %d", got, maximum)
-	}
-	if got := full.Load(); got != callers-maximum {
-		t.Fatalf("%d callers were refused, want %d", got, callers-maximum)
-	}
-	if got := mustFree(t, p, "medium"); got != 0 {
-		t.Fatalf("Free = %d, want 0", got)
-	}
+		if got := taken.Load(); got != maximum {
+			t.Fatalf("%d callers took a place, want %d", got, maximum)
+		}
+		if got := full.Load(); got != callers-maximum {
+			t.Fatalf("%d callers were refused, want %d", got, callers-maximum)
+		}
+		if got := mustFree(t, p, "medium"); got != 0 {
+			t.Fatalf("Free = %d, want 0", got)
+		}
+	})
 }
