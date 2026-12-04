@@ -2,6 +2,8 @@
 
 A Go program that listens to GitHub for waiting jobs and starts one ephemeral runner per job, on Podman containers or on macOS. It uses nothing while no job waits. Each runner gets a unique name and the labels of its size class. The repository is public: it holds no host data.
 
+Podman starts `/home/runner/bin/Runner.Listener run`. The runner reads its JIT configuration from `ACTIONS_RUNNER_INPUT_JITCONFIG`. The container root is writable so the runner can write its JIT files into `/home/runner`.
+
 ## Install
 
 Each release carries binaries for `darwin/arm64`, `linux/arm64`, and `linux/amd64`. It also carries a `SHA256SUMS` file and a build provenance attestation for the binaries.

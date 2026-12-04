@@ -34,7 +34,6 @@ func Build(request Request) (Invocation, error) {
 		"run", "--rm",
 		"--name", request.RunnerName,
 		"--user", runnerUser,
-		"--read-only", "--read-only-tmpfs=false",
 		"--cap-drop", droppedCapability,
 		"--security-opt", securityOption,
 		"--cpus", strconv.Itoa(class.CPUs),
@@ -49,7 +48,7 @@ func Build(request Request) (Invocation, error) {
 		"--label", ClassLabel + "=" + string(class.Name),
 		"--env", jitConfigVariable,
 		"--env", pytestWorkersName + "=" + strconv.Itoa(class.CPUs),
-		request.Image,
+		request.Image, runnerCommand, "run",
 	}
 	return Invocation{
 		Arguments:   arguments,
