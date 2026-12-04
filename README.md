@@ -1,3 +1,93 @@
 # action-runner-scaler
 
 A Go program that listens to GitHub for waiting jobs and starts one ephemeral runner per job, on Podman containers or on macOS. It uses nothing while no job waits. Each runner gets a unique name and the labels of its size class. The repository is public: it holds no host data.
+
+Podman starts `/home/runner/bin/Runner.Listener run`. The runner reads its JIT configuration from `ACTIONS_RUNNER_INPUT_JITCONFIG`. The container root is writable so the runner can write its JIT files into `/home/runner`.
+
+## Install
+
+Each release carries binaries for `darwin/arm64`, `linux/arm64`, and `linux/amd64`. It also carries a `SHA256SUMS` file and a build provenance attestation for the binaries.
+
+The following command downloads the `linux/arm64` binary and its checksum file. `vX.Y.Z` stands for the release tag.
+
+```sh
+gh release download vX.Y.Z --repo arcorbis/action-runner-scaler --pattern 'action-runner-scaler_linux_arm64' --pattern SHA256SUMS
+```
+
+A host can download each file with `curl` without `gh` or a credential. `<file>` stands for the binary name or `SHA256SUMS`.
+
+```sh
+curl -fsSLO 'https://github.com/arcorbis/action-runner-scaler/releases/download/vX.Y.Z/<file>'
+```
+
+The checksum command checks the downloaded binary.
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+macOS uses `shasum` for this check.
+
+```sh
+shasum -a 256 --check --ignore-missing SHA256SUMS
+```
+
+The attestation command verifies the binary's build provenance.
+
+```sh
+gh attestation verify action-runner-scaler_linux_arm64 --repo arcorbis/action-runner-scaler
+```
+
+The `version` command prints the release tag.
+
+```sh
+chmod +x action-runner-scaler_linux_arm64
+./action-runner-scaler_linux_arm64 version
+```
+
+## Service
+
+`action-runner-scaler install --config /absolute/path/config.json` writes the current user's launchd agent on macOS or systemd user unit on Linux. The command prints the service manager command for loading the unit. The `--force` flag replaces an existing unit.
+
+The binary and configuration paths must be absolute. On Linux, these paths cannot contain whitespace, control characters or `%`.
+
+Ansible provisions the service user, configuration directories and bootstrap token file. The service reads the token from `bootstrap_token_path` in the configuration.
+
+## Configuration
+
+One JSON file describes a host. It holds identifiers and paths, never a secret. An unknown field is refused and each error names its field. Durations use Go syntax (`30s`, `10m`). Every path is absolute.
+
+```json
+{
+  "organization_url": "https://github.com/example-org",
+  "runner_group": "default",
+  "host": "lab-1",
+  "architecture": "ARM64",
+  "image": "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "classes": {"small": 4, "medium": 2, "large": 1},
+  "github_app": {"client_id": "Iv1.0123456789abcdef", "installation_id": 4242},
+  "bitwarden": {
+    "secret_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "bws_path": "/opt/example/bin/bws"
+  },
+  "bootstrap_token_path": "/etc/example/bootstrap-token",
+  "podman": {
+    "path": "/opt/example/bin/podman",
+    "environment": ["PATH=/usr/bin:/bin", "HOME=/home/runner"],
+    "machine": "example-machine",
+    "machine_idle_delay": "10m"
+  },
+  "runner_idle_delay": "30s"
+}
+```
+
+| Field | Rule |
+|---|---|
+| `organization_url` | `https://github.com/<organization>` |
+| `host` | lowercase letters, digits and inner dashes; short enough for a runner name |
+| `architecture` | `ARM64` or `X64` |
+| `image` | `<registry>/<path>:<tag>@sha256:<64 lowercase hex>`, a tag other than `latest`; the digest comes from the release notes of `action-runners` |
+| `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1 |
+| `bitwarden.secret_id` | a UUID |
+| `podman.environment` | `NAME=value` entries, the base environment of every podman process |
+| `podman.machine` | optional; when set, `podman.machine_idle_delay` is required |
