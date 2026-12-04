@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	"github.com/actions/scaleset"
@@ -51,16 +52,19 @@ type Config struct {
 	Places     *capacity.Pool
 	// Random is the source of the runner name suffix. Nil reads from the system random generator.
 	Random io.Reader
-	// Logger receives one record per runner start and exit. Nil discards them.
+	// Logger receives one record per runner start, adoption, surplus stop and exit. Nil discards them.
 	Logger *slog.Logger
 }
 
 // Scaler starts a runner container of one size class for each job assigned to its scale set.
-// It never stops a container: a runner exits after its one job.
+// It stops a container only to drop the surplus of a previous run in Adopt: a runner exits after its one job.
 type Scaler struct {
 	config  Config
 	logger  *slog.Logger
 	running atomic.Int64
+	// counted holds the names of the runners counted in running.
+	countedMu sync.Mutex
+	counted   map[string]struct{}
 	// desired is the last TotalAssignedJobs seen. Scale is never called concurrently, so it needs no lock.
 	desired int
 }
@@ -94,7 +98,7 @@ func New(config Config) (*Scaler, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Scaler{config: config, logger: logger}, nil
+	return &Scaler{config: config, logger: logger, counted: map[string]struct{}{}}, nil
 }
 
 // Running returns the number of runner containers started and not yet exited.
@@ -159,14 +163,7 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 		release()
 		return false, fmt.Errorf("start runner %s: %w", name, err)
 	}
-	s.running.Add(1)
-	s.logger.Info("runner started", slog.String("name", name), slog.String("class", string(class.Name)))
-	go func() {
-		<-exited
-		s.running.Add(-1)
-		release()
-		s.logger.Info("runner exited", slog.String("name", name), slog.String("class", string(class.Name)))
-	}()
+	s.track("runner started", name, exited, release)
 	return true, nil
 }
 
@@ -200,4 +197,67 @@ type zeroes struct{}
 func (zeroes) Read(p []byte) (int, error) {
 	clear(p)
 	return len(p), nil
+}
+
+// track counts a runner, logs the event, and releases its place once exited is closed.
+func (s *Scaler) track(event, name string, exited <-chan struct{}, release func()) {
+	s.countedMu.Lock()
+	s.counted[name] = struct{}{}
+	s.countedMu.Unlock()
+	s.running.Add(1)
+	s.logger.Info(event, slog.String("name", name), slog.String("class", string(s.config.Class.Name)))
+	go func() {
+		<-exited
+		s.running.Add(-1)
+		s.countedMu.Lock()
+		delete(s.counted, name)
+		s.countedMu.Unlock()
+		release()
+		s.logger.Info("runner exited", slog.String("name", name), slog.String("class", string(s.config.Class.Name)))
+	}()
+}
+
+func (s *Scaler) isCounted(name string) bool {
+	s.countedMu.Lock()
+	defer s.countedMu.Unlock()
+	_, ok := s.counted[name]
+	return ok
+}
+
+// Adopt counts the containers of the size class left by a previous run, each holding a place until it exits.
+// A container beyond the free places is stopped. A name already counted is skipped.
+// A failure on one name does not keep the others from being adopted; the failures are returned together.
+func (s *Scaler) Adopt(ctx context.Context) error {
+	class := s.config.Class.Name
+	names, err := s.config.Runtime.List(ctx, class)
+	if err != nil {
+		return fmt.Errorf("list the %s containers: %w", class, err)
+	}
+	var failures []error
+	for _, name := range names {
+		if s.isCounted(name) {
+			continue
+		}
+		release, err := s.config.Places.TryAcquire(class)
+		if errors.Is(err, capacity.ErrFull) {
+			if err := s.config.Runtime.Stop(ctx, name); err != nil {
+				failures = append(failures, fmt.Errorf("stop surplus container %s: %w", name, err))
+				continue
+			}
+			s.logger.Info("runner stopped", slog.String("name", name), slog.String("class", string(class)))
+			continue
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("adopt container %s: %w", name, err))
+			continue
+		}
+		exited, err := s.config.Runtime.Wait(ctx, name)
+		if err != nil {
+			release()
+			failures = append(failures, fmt.Errorf("wait for container %s: %w", name, err))
+			continue
+		}
+		s.track("runner adopted", name, exited, release)
+	}
+	return errors.Join(failures...)
 }

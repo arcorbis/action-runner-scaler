@@ -3,6 +3,7 @@ package scaler
 import (
 	"bytes"
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/actions/scaleset"
@@ -75,6 +76,14 @@ type fakeRuntime struct {
 	exited      []bool
 	// fail returns the error of a run, given its invocation.
 	fail func(containerspec.Invocation) error
+	// leftovers is what List returns; listErr, when set, replaces it.
+	leftovers []string
+	listErr   error
+	waitErr   map[string]error
+	stopErr   map[string]error
+	stopped   []string
+	waited    []string
+	adopted   map[string]chan struct{}
 }
 
 func (f *fakeRuntime) Run(_ context.Context, invocation containerspec.Invocation) (<-chan struct{}, error) {
@@ -92,16 +101,62 @@ func (f *fakeRuntime) Run(_ context.Context, invocation containerspec.Invocation
 	return exited, nil
 }
 
-// Stop records nothing: the scaler never stops a container.
-func (f *fakeRuntime) Stop(context.Context, string) error { return nil }
-
-// Wait returns a channel that is never closed: the scaler never adopts a container.
-func (f *fakeRuntime) Wait(context.Context, string) (<-chan struct{}, error) {
-	return make(chan struct{}), nil
+// Stop records the name, then returns the error set for it, if any.
+func (f *fakeRuntime) Stop(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopped = append(f.stopped, name)
+	return f.stopErr[name]
 }
 
-// List returns no container.
-func (f *fakeRuntime) List(context.Context, sizeclass.Name) ([]string, error) { return nil, nil }
+// Wait returns the channel of an adopted container, created on first use, or the error set for the name.
+func (f *fakeRuntime) Wait(_ context.Context, name string) (<-chan struct{}, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.waitErr[name]; err != nil {
+		return nil, err
+	}
+	f.waited = append(f.waited, name)
+	if f.adopted == nil {
+		f.adopted = map[string]chan struct{}{}
+	}
+	if _, ok := f.adopted[name]; !ok {
+		f.adopted[name] = make(chan struct{})
+	}
+	return f.adopted[name], nil
+}
+
+// List returns the leftover names, or listErr.
+func (f *fakeRuntime) List(context.Context, sizeclass.Name) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return slices.Clone(f.leftovers), nil
+}
+
+// Stopped returns the names passed to Stop, in order.
+func (f *fakeRuntime) Stopped() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.stopped)
+}
+
+// Waited returns the names Wait succeeded for, in order.
+func (f *fakeRuntime) Waited() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.waited)
+}
+
+// ExitAdopted simulates the exit of an adopted container.
+func (f *fakeRuntime) ExitAdopted(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	close(f.adopted[name])
+	delete(f.adopted, name)
+}
 
 func (f *fakeRuntime) Invocations() []containerspec.Invocation {
 	f.mu.Lock()
@@ -121,6 +176,10 @@ func (f *fakeRuntime) Exit(n int) {
 func (f *fakeRuntime) ExitAll() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	for name, done := range f.adopted {
+		close(done)
+		delete(f.adopted, name)
+	}
 	for n, done := range f.exited {
 		if !done {
 			close(f.exits[n])
