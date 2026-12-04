@@ -2,6 +2,47 @@
 
 A Go program that listens to GitHub for waiting jobs and starts one ephemeral runner per job, on Podman containers or on macOS. It uses nothing while no job waits. Each runner gets a unique name and the labels of its size class. The repository is public: it holds no host data.
 
+## Install
+
+Each release carries binaries for `darwin/arm64`, `linux/arm64`, and `linux/amd64`. It also carries a `SHA256SUMS` file and a build provenance attestation for the binaries.
+
+The following command downloads the `linux/arm64` binary and its checksum file. `vX.Y.Z` stands for the release tag.
+
+```sh
+gh release download vX.Y.Z --repo arcorbis/action-runner-scaler --pattern 'action-runner-scaler_linux_arm64' --pattern SHA256SUMS
+```
+
+A host can download each file with `curl` without `gh` or a credential. `<file>` stands for the binary name or `SHA256SUMS`.
+
+```sh
+curl -fsSLO 'https://github.com/arcorbis/action-runner-scaler/releases/download/vX.Y.Z/<file>'
+```
+
+The checksum command checks the downloaded binary.
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+macOS uses `shasum` for this check.
+
+```sh
+shasum -a 256 --check --ignore-missing SHA256SUMS
+```
+
+The attestation command verifies the binary's build provenance.
+
+```sh
+gh attestation verify action-runner-scaler_linux_arm64 --repo arcorbis/action-runner-scaler
+```
+
+The `version` command prints the release tag.
+
+```sh
+chmod +x action-runner-scaler_linux_arm64
+./action-runner-scaler_linux_arm64 version
+```
+
 ## Configuration
 
 One JSON file describes a host. It holds identifiers and paths, never a secret. An unknown field is refused and each error names its field. Durations use Go syntax (`30s`, `10m`). Every path is absolute.
