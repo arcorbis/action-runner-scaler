@@ -45,11 +45,12 @@ func TestBuildLimitsTheContainerToItsClass(t *testing.T) {
 		class  string
 		cpus   string
 		memory string
+		shm    string
 		work   string
 	}{
-		{"small", "1", "1024m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=512m"},
-		{"medium", "2", "4096m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=2048m"},
-		{"large", "4", "8192m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=4096m"},
+		{"small", "1", "1024m", "256m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=512m"},
+		{"medium", "2", "4096m", "1024m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=2048m"},
+		{"large", "4", "8192m", "2048m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=4096m"},
 	}
 	for _, c := range cases {
 		t.Run(c.class, func(t *testing.T) {
@@ -62,6 +63,9 @@ func TestBuildLimitsTheContainerToItsClass(t *testing.T) {
 			}
 			if got := valueAfter(arguments, "--memory-swap"); got != c.memory {
 				t.Errorf("--memory-swap = %q, want %q", got, c.memory)
+			}
+			if got := valueAfter(arguments, "--shm-size"); got != c.shm {
+				t.Errorf("--shm-size = %q, want %q", got, c.shm)
 			}
 			if !slices.Contains(arguments, c.work) {
 				t.Errorf("no tmpfs %q in %v", c.work, arguments)

@@ -37,6 +37,14 @@ func TestLookupNamesTheUnknownClass(t *testing.T) {
 	}
 }
 
+func TestSharedMemoryFitsWithinEachClass(t *testing.T) {
+	for _, class := range All() {
+		if class.ShmMiB <= 0 || class.ShmMiB >= class.MemoryMiB {
+			t.Errorf("%s shared memory = %d MiB, want between 0 and %d MiB exclusive", class.Name, class.ShmMiB, class.MemoryMiB)
+		}
+	}
+}
+
 func TestLookupIsCaseSensitive(t *testing.T) {
 	if _, err := Lookup("Small"); err == nil {
 		t.Fatal("Lookup(\"Small\") accepted a class written with another case")
