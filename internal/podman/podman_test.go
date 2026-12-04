@@ -578,6 +578,44 @@ func TestSupervisionCallsUseTheBaseEnvironmentOnly(t *testing.T) {
 	}
 }
 
+func TestOutputRunsTheArgumentsAndReturnsTheStandardOutput(t *testing.T) {
+	r := newRig(t, fakeStdout+"=running\n")
+	output, err := r.runtime.Output(context.Background(), "machine", "inspect", "--format", "{{.State}}", "vm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output != "running\n" {
+		t.Fatalf("output = %q, want %q", output, "running\n")
+	}
+	assertSingleCall(t, r, []string{"machine", "inspect", "--format", "{{.State}}", "vm"})
+}
+
+func TestOutputFailureCarriesTheErrorOutput(t *testing.T) {
+	r := newRig(t, fakeExit+"=125", fakeStderr+"=machine-boom")
+	output, err := r.runtime.Output(context.Background(), "machine", "start", "vm")
+	if err == nil {
+		t.Fatal("Output succeeded after a non-zero exit")
+	}
+	if output != "" {
+		t.Fatalf("output = %q with an error", output)
+	}
+	if !strings.Contains(err.Error(), "machine-boom") {
+		t.Fatalf("error %q lacks the error output", err)
+	}
+}
+
+func TestOutputUsesTheBaseEnvironmentOnly(t *testing.T) {
+	t.Setenv("ACTION_RUNNER_SCALER_TEST_LEAK", "leak-0f3a9c71")
+	r := newRig(t)
+	if _, err := r.runtime.Output(context.Background(), "machine", "stop", "vm"); err != nil {
+		t.Fatal(err)
+	}
+	calls := readCalls(t, r.record)
+	if len(calls) != 1 || !slices.Equal(sorted(calls[0].Environment), sorted(r.base)) {
+		t.Fatalf("calls = %v, want one call in the base environment", calls)
+	}
+}
+
 func assertSingleCall(t *testing.T, r *rig, want []string) {
 	t.Helper()
 	calls := readCalls(t, r.record)

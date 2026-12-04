@@ -112,6 +112,12 @@ func (r *Runtime) List(ctx context.Context, class sizeclass.Name) ([]string, err
 	return names, nil
 }
 
+// Output runs podman with the arguments in the base environment, waits for it and returns its standard output.
+// A failure carries the start of the error output. It satisfies the Commands interface of the machine package.
+func (r *Runtime) Output(ctx context.Context, arguments ...string) (string, error) {
+	return r.output(ctx, arguments...)
+}
+
 // output runs podman in the base environment, waits for it and returns its standard output.
 func (r *Runtime) output(ctx context.Context, arguments ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
