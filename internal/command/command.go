@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"sync"
 
 	"github.com/actions/scaleset"
@@ -67,7 +68,8 @@ type Dependencies struct {
 func DefaultDependencies() Dependencies {
 	return Dependencies{
 		NewClient: func(config scaleset.ClientWithGitHubAppConfig) (Client, error) {
-			client, err := scaleset.NewClientWithGitHubApp(config)
+			httpClient := newHTTPClient(scaleset.HTTPClientConfig{})
+			client, err := scaleset.NewClientWithGitHubApp(config, scaleset.WithHTTPClient(httpClient))
 			if err != nil {
 				return nil, err
 			}
@@ -88,6 +90,11 @@ func DefaultDependencies() Dependencies {
 		LoadToken: bootstrap.Load,
 		Version:   "dev",
 	}
+}
+
+// newHTTPClient builds the scaleset HTTP client with Go's default TLS groups.
+func newHTTPClient(config scaleset.HTTPClientConfig) *http.Client {
+	return scaleset.NewHTTPClient(config)
 }
 
 // sessionOpener returns the session of the client as a Session.
