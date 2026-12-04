@@ -8,6 +8,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 
 	"github.com/actions/scaleset"
@@ -58,13 +61,23 @@ type Dependencies struct {
 	NewPodman   func(path string, environment []string, logger *slog.Logger) (Podman, error)
 	FetchKey    func(ctx context.Context, bwsPath string, token bootstrap.Token, secretID string) (secrets.Key, error)
 	LoadToken   func(path string) (bootstrap.Token, error)
+	// Executable returns the path of the current executable.
+	Executable func() (string, error)
+	// EvalSymlinks resolves the executable path.
+	EvalSymlinks func(path string) (string, error)
+	// UserHomeDir returns the current user's home directory.
+	UserHomeDir func() (string, error)
+	// GOOS names the operating system.
+	GOOS string
+	// Getuid returns the current user's numeric ID.
+	Getuid func() int
 	// Version is printed by the version command.
 	Version string
-	// Stdout receives the output of the version command.
+	// Stdout receives the output of the version and install commands.
 	Stdout io.Writer
 }
 
-// DefaultDependencies returns the constructors that reach GitHub, Bitwarden and podman.
+// DefaultDependencies returns the constructors that reach GitHub, Bitwarden, podman and the file system of the current user.
 func DefaultDependencies() Dependencies {
 	return Dependencies{
 		NewClient: func(config scaleset.ClientWithGitHubAppConfig) (Client, error) {
@@ -86,9 +99,14 @@ func DefaultDependencies() Dependencies {
 			runtime.Logger = logger
 			return runtime, nil
 		},
-		FetchKey:  secrets.Fetch,
-		LoadToken: bootstrap.Load,
-		Version:   "dev",
+		FetchKey:     secrets.Fetch,
+		LoadToken:    bootstrap.Load,
+		Executable:   os.Executable,
+		EvalSymlinks: filepath.EvalSymlinks,
+		UserHomeDir:  os.UserHomeDir,
+		GOOS:         runtime.GOOS,
+		Getuid:       os.Getuid,
+		Version:      "dev",
 	}
 }
 
@@ -110,11 +128,12 @@ func (s sessionOpener) MessageSessionClient(ctx context.Context, scaleSetID int,
 	return session, nil
 }
 
-// Run executes the command line: `run --config <path>` or `version`. Logs go to stderr as JSON.
+// Run executes the command line: `run --config <path>`, `install --config <path> [--force]` or `version`. Logs go to stderr as JSON.
 // run returns nil once a cancel of ctx stopped every class, and the first error of a class otherwise.
 func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer) error {
+	const usage = "want run --config <path>, install --config <path> [--force], or version"
 	if len(args) == 0 {
-		return errors.New("missing command: want run --config <path> or version")
+		return errors.New("missing command: " + usage)
 	}
 	switch args[0] {
 	case "version":
@@ -123,6 +142,8 @@ func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer
 		}
 		_, err := fmt.Fprintln(deps.Stdout, deps.Version)
 		return err
+	case "install":
+		return installService(args[1:], deps, stderr)
 	case "run":
 		path, err := parseRun(args[1:], stderr)
 		if errors.Is(err, flag.ErrHelp) {
@@ -133,7 +154,7 @@ func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer
 		}
 		return run(ctx, path, deps, slog.New(slog.NewJSONHandler(stderr, nil)))
 	}
-	return fmt.Errorf("unknown command %q: want run or version", args[0])
+	return fmt.Errorf("unknown command %q: %s", args[0], usage)
 }
 
 func parseRun(args []string, stderr io.Writer) (string, error) {

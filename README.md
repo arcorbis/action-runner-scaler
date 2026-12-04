@@ -43,6 +43,14 @@ chmod +x action-runner-scaler_linux_arm64
 ./action-runner-scaler_linux_arm64 version
 ```
 
+## Service
+
+`action-runner-scaler install --config /absolute/path/config.json` writes the current user's launchd agent on macOS or systemd user unit on Linux. The command prints the service manager command for loading the unit. The `--force` flag replaces an existing unit.
+
+The binary and configuration paths must be absolute. On Linux, these paths cannot contain whitespace, control characters or `%`.
+
+Ansible provisions the service user, configuration directories and bootstrap token file. The service reads the token from `bootstrap_token_path` in the configuration.
+
 ## Configuration
 
 One JSON file describes a host. It holds identifiers and paths, never a secret. An unknown field is refused and each error names its field. Durations use Go syntax (`30s`, `10m`). Every path is absolute.
