@@ -19,4 +19,8 @@ const (
 	droppedCapability    = "ALL"
 	tmpfsOptions         = "rw,exec,nosuid,mode=1777"
 	runnerNameCharset    = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+
+	// The runner reads its JIT configuration from ACTIONS_RUNNER_INPUT_JITCONFIG.
+	// The container root stays writable so the runner can write its JIT files into /home/runner.
+	runnerCommand = "/home/runner/bin/Runner.Listener"
 )

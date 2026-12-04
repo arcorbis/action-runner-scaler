@@ -95,7 +95,7 @@ func (r *rig) release(t *testing.T) {
 
 func invocation() containerspec.Invocation {
 	return containerspec.Invocation{
-		Arguments:   []string{"run", "--rm", "--name", testRunner, "--env", "ACTIONS_RUNNER_INPUT_JITCONFIG", "registry.invalid/runner:1"},
+		Arguments:   []string{"run", "--rm", "--name", testRunner, "--env", "ACTIONS_RUNNER_INPUT_JITCONFIG", "registry.invalid/runner:1", "/home/runner/bin/Runner.Listener", "run"},
 		Environment: []string{"ACTIONS_RUNNER_INPUT_JITCONFIG=" + sentinel},
 	}
 }

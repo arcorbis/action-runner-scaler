@@ -107,12 +107,6 @@ func TestBuildAllowsExecutionInEveryTmpfs(t *testing.T) {
 
 func TestBuildHardensTheContainer(t *testing.T) {
 	arguments := build(t, "small").Arguments
-	if !slices.Contains(arguments, "--read-only") {
-		t.Error("the root filesystem is writable")
-	}
-	if !slices.Contains(arguments, "--read-only-tmpfs=false") {
-		t.Error("the engine mounts its own tmpfs next to the declared ones")
-	}
 	if got := valueAfter(arguments, "--log-driver"); got != "k8s-file" {
 		t.Errorf("--log-driver = %q, want k8s-file", got)
 	}
@@ -133,6 +127,14 @@ func TestBuildHardensTheContainer(t *testing.T) {
 	}
 	if !slices.Contains(arguments, "--rm") {
 		t.Error("the container outlives its job")
+	}
+}
+
+func TestBuildKeepsTheRootWritable(t *testing.T) {
+	for _, argument := range build(t, "small").Arguments {
+		if strings.HasPrefix(argument, "--read-only") {
+			t.Errorf("argument %q must be omitted for a writable root", argument)
+		}
 	}
 }
 
@@ -165,13 +167,18 @@ func TestBuildNamesTheContainerAfterTheRunner(t *testing.T) {
 	}
 }
 
-func TestBuildEndsWithTheImage(t *testing.T) {
+func TestBuildStartsWithRun(t *testing.T) {
 	arguments := build(t, "small").Arguments
 	if arguments[0] != "run" {
 		t.Errorf("first argument = %q, want run", arguments[0])
 	}
-	if got := arguments[len(arguments)-1]; got != testImage {
-		t.Errorf("last argument = %q, want the image", got)
+}
+
+func TestBuildEndsWithTheImageAndRunnerCommand(t *testing.T) {
+	arguments := build(t, "small").Arguments
+	want := []string{testImage, "/home/runner/bin/Runner.Listener", "run"}
+	if len(arguments) < len(want) || !slices.Equal(arguments[len(arguments)-len(want):], want) {
+		t.Errorf("arguments must end with the image followed by %s %s", want[1], want[2])
 	}
 }
 

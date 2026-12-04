@@ -198,8 +198,9 @@ func TestOneAvailableJobStartsOneRunner(t *testing.T) {
 		if got := argumentAfter(t, run.Arguments, "--label"); got != "action-runner-scaler.class=small" {
 			t.Fatalf("--label = %q", got)
 		}
-		if last := run.Arguments[len(run.Arguments)-1]; last != testImage {
-			t.Fatalf("last argument = %q, want the image", last)
+		want := []string{testImage, "/home/runner/bin/Runner.Listener", "run"}
+		if len(run.Arguments) < len(want) || !slices.Equal(run.Arguments[len(run.Arguments)-len(want):], want) {
+			t.Fatalf("arguments must end with the image followed by %s %s", want[1], want[2])
 		}
 		for _, argument := range run.Arguments {
 			if strings.Contains(argument, sentinel) {
