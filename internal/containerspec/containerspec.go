@@ -39,6 +39,7 @@ func Build(request Request) (Invocation, error) {
 		"--cpus", strconv.Itoa(class.CPUs),
 		"--memory", mebibytes(class.MemoryMiB),
 		"--memory-swap", mebibytes(class.MemoryMiB),
+		"--shm-size", mebibytes(class.ShmMiB),
 		"--pids-limit", pidsLimit,
 		"--log-driver", logDriver,
 		"--log-opt", logMaximumSize,

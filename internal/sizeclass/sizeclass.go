@@ -25,14 +25,16 @@ type Class struct {
 	Name      Name
 	CPUs      int
 	MemoryMiB int
+	// ShmMiB is the size of /dev/shm in MiB and counts toward MemoryMiB.
+	ShmMiB int
 	// WorkMiB is the size of the in-memory work directory, charged to MemoryMiB.
 	WorkMiB int
 }
 
 var classes = []Class{
-	{Name: "small", CPUs: 1, MemoryMiB: 1024, WorkMiB: 512},
-	{Name: "medium", CPUs: 2, MemoryMiB: 4096, WorkMiB: 2048},
-	{Name: "large", CPUs: 4, MemoryMiB: 8192, WorkMiB: 4096},
+	{Name: "small", CPUs: 1, MemoryMiB: 1024, ShmMiB: 256, WorkMiB: 512},
+	{Name: "medium", CPUs: 2, MemoryMiB: 4096, ShmMiB: 1024, WorkMiB: 2048},
+	{Name: "large", CPUs: 4, MemoryMiB: 8192, ShmMiB: 2048, WorkMiB: 4096},
 }
 
 // All returns the classes from the smallest to the largest.
