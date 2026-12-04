@@ -8,6 +8,7 @@ import (
 	"github.com/actions/scaleset"
 
 	"github.com/arcorbis/action-runner-scaler/internal/containerspec"
+	"github.com/arcorbis/action-runner-scaler/internal/sizeclass"
 )
 
 // sentinel stands for a JIT configuration. It must never leave Environment.
@@ -90,6 +91,17 @@ func (f *fakeRuntime) Run(_ context.Context, invocation containerspec.Invocation
 	f.exited = append(f.exited, false)
 	return exited, nil
 }
+
+// Stop records nothing: the scaler never stops a container.
+func (f *fakeRuntime) Stop(context.Context, string) error { return nil }
+
+// Wait returns a channel that is never closed: the scaler never adopts a container.
+func (f *fakeRuntime) Wait(context.Context, string) (<-chan struct{}, error) {
+	return make(chan struct{}), nil
+}
+
+// List returns no container.
+func (f *fakeRuntime) List(context.Context, sizeclass.Name) ([]string, error) { return nil, nil }
 
 func (f *fakeRuntime) Invocations() []containerspec.Invocation {
 	f.mu.Lock()

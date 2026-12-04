@@ -46,7 +46,7 @@ func Build(request Request) (Invocation, error) {
 		"--tmpfs", tmpfs(workDirectory, class.WorkMiB),
 		"--tmpfs", tmpfs(temporaryDirectory, temporarySizeMiB),
 		"--tmpfs", tmpfs(diagnosticsDirectory, diagnosticsSizeMiB),
-		"--label", classLabelName + "=" + string(class.Name),
+		"--label", ClassLabel + "=" + string(class.Name),
 		"--env", jitConfigVariable,
 		"--env", pytestWorkersName + "=" + strconv.Itoa(class.CPUs),
 		request.Image,
