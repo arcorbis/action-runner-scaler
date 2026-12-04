@@ -57,6 +57,14 @@ func (k Key) MarshalJSON() ([]byte, error) {
 	return json.Marshal(redacted)
 }
 
+// ValidateID returns an error naming the id unless it is a UUID, the only form `bws secret get` receives.
+func ValidateID(secretID string) error {
+	if !uuidPattern.MatchString(secretID) {
+		return fmt.Errorf("secret id %q is not a UUID", secretID)
+	}
+	return nil
+}
+
 // Fetch runs `bws secret get <secretID> --output json` with the binary at bwsPath, an absolute path.
 // The child process receives BWS_ACCESS_TOKEN and HOME and nothing else.
 // The `value` of the JSON output must be a PEM private key. An error names the secret id and the exit code.
@@ -65,8 +73,8 @@ func Fetch(ctx context.Context, bwsPath string, token bootstrap.Token, secretID 
 	if !filepath.IsAbs(bwsPath) {
 		return Key{}, fmt.Errorf("bws path %q is not absolute", bwsPath)
 	}
-	if !uuidPattern.MatchString(secretID) {
-		return Key{}, fmt.Errorf("secret id %q is not a UUID", secretID)
+	if err := ValidateID(secretID); err != nil {
+		return Key{}, err
 	}
 	secret := token.Reveal()
 	command := exec.CommandContext(ctx, bwsPath, "secret", "get", secretID, "--output", "json")
