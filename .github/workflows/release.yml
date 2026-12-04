@@ -80,9 +80,9 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           for target in darwin/arm64 linux/arm64 linux/amd64; do
-            GOOS=${target%/*}
-            GOARCH=${target#*/}
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags "-s -w -X main.version=${TAG}" -o "dist/action-runner-scaler_${GOOS}_${GOARCH}" .
+            os=${target%/*}
+            arch=${target#*/}
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.version=${TAG}" -o "dist/action-runner-scaler_${os}_${arch}" .
           done
           cd dist && sha256sum action-runner-scaler_* > SHA256SUMS
       - name: Attest build provenance
