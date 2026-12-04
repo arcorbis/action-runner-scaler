@@ -12,7 +12,7 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
   "runner_group": "default",
   "host": "lab-1",
   "architecture": "ARM64",
-  "image": "registry.example.test/example-org/runner:1.2.3",
+  "image": "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "classes": {"small": 4, "medium": 2, "large": 1},
   "github_app": {"client_id": "Iv1.0123456789abcdef", "installation_id": 4242},
   "bitwarden": {
@@ -35,7 +35,7 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `organization_url` | `https://github.com/<organization>` |
 | `host` | lowercase letters, digits and inner dashes; short enough for a runner name |
 | `architecture` | `ARM64` or `X64` |
-| `image` | `<registry>/<path>:<tag>`, a tag other than `latest` |
+| `image` | `<registry>/<path>:<tag>@sha256:<64 lowercase hex>`, a tag other than `latest`; the digest comes from the release notes of `action-runners` |
 | `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1 |
 | `bitwarden.secret_id` | a UUID |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
