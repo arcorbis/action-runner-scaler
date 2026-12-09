@@ -9,12 +9,15 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
+	"github.com/sigstore/sigstore-go/pkg/root"
 
 	"github.com/arcorbis/action-runner-scaler/internal/bootstrap"
 	"github.com/arcorbis/action-runner-scaler/internal/capacity"
@@ -25,6 +28,7 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/scalesets"
 	"github.com/arcorbis/action-runner-scaler/internal/secrets"
 	"github.com/arcorbis/action-runner-scaler/internal/sizeclass"
+	"github.com/arcorbis/action-runner-scaler/internal/update"
 )
 
 const systemName = "action-runner-scaler"
@@ -71,9 +75,21 @@ type Dependencies struct {
 	GOOS string
 	// Getuid returns the current user's numeric ID.
 	Getuid func() int
+	// GOARCH names the processor architecture.
+	GOARCH string
+	// HTTPClient performs the requests of the update command.
+	HTTPClient *http.Client
+	// APIBase is the GitHub API root used by the update command, without a final slash.
+	APIBase string
+	// TrustedMaterial loads the Sigstore trusted material that verifies the provenance of a release.
+	TrustedMaterial func() (root.TrustedMaterial, error)
+	// Provenance replaces the Sigstore verification built from HTTPClient, APIBase and TrustedMaterial. Tests set it.
+	Provenance update.Provenance
+	// RunCommand runs a command to completion and fails on a non-zero exit.
+	RunCommand func(ctx context.Context, name string, args ...string) error
 	// Version is printed by the version command.
 	Version string
-	// Stdout receives the output of the version and install commands.
+	// Stdout receives the output of the version, install and update commands.
 	Stdout io.Writer
 }
 
@@ -105,8 +121,21 @@ func DefaultDependencies() Dependencies {
 		EvalSymlinks: filepath.EvalSymlinks,
 		UserHomeDir:  os.UserHomeDir,
 		GOOS:         runtime.GOOS,
-		Getuid:       os.Getuid,
-		Version:      "dev",
+		GOARCH:       runtime.GOARCH,
+		HTTPClient:   &http.Client{Timeout: 10 * time.Minute},
+		APIBase:      "https://api.github.com",
+		TrustedMaterial: func() (root.TrustedMaterial, error) {
+			cache, err := update.DefaultCacheDir()
+			if err != nil {
+				return nil, err
+			}
+			return update.TrustedRoot(cache)()
+		},
+		RunCommand: func(ctx context.Context, name string, args ...string) error {
+			return exec.CommandContext(ctx, name, args...).Run()
+		},
+		Getuid:  os.Getuid,
+		Version: "dev",
 	}
 }
 
@@ -128,10 +157,10 @@ func (s sessionOpener) MessageSessionClient(ctx context.Context, scaleSetID int,
 	return session, nil
 }
 
-// Run executes the command line: `run --config <path>`, `install --config <path> [--force]` or `version`. Logs go to stderr as JSON.
+// Run executes the command line: `run --config <path>`, `install --config <path> [--force]`, `update [--version vX.Y.Z] [--no-restart]` or `version`. Logs go to stderr as JSON.
 // run returns nil once a cancel of ctx stopped every class, and the first error of a class otherwise.
 func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer) error {
-	const usage = "want run --config <path>, install --config <path> [--force], or version"
+	const usage = "want run --config <path>, install --config <path> [--force], update [--version vX.Y.Z] [--no-restart], or version"
 	if len(args) == 0 {
 		return errors.New("missing command: " + usage)
 	}
@@ -144,6 +173,8 @@ func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer
 		return err
 	case "install":
 		return installService(args[1:], deps, stderr)
+	case "update":
+		return updateService(ctx, args[1:], deps, stderr)
 	case "run":
 		path, err := parseRun(args[1:], stderr)
 		if errors.Is(err, flag.ErrHelp) {
