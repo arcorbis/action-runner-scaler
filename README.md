@@ -51,6 +51,16 @@ chmod +x action-runner-scaler_linux_arm64
 
 The binary and configuration paths must be absolute. On Linux, these paths cannot contain whitespace, control characters or `%`.
 
+Once loaded, the unit starts the scaler at each login, so a restart of the host needs no manual step:
+
+- On macOS, the launchd agent sets `RunAtLoad` and `KeepAlive`. launchd restarts the scaler whenever it exits, at most once every 30 seconds.
+- On Linux, the systemd user unit is wanted by `default.target` and restarts on failure after 30 seconds. A user unit starts at boot, before any login, only when lingering is on for its user (`loginctl enable-linger <user>`).
+
+The scaler does not update itself. To update it, install the new binary over the old one and restart the service:
+
+- macOS: `launchctl kickstart -k gui/$(id -u)/io.github.arcorbis.action-runner-scaler`.
+- Linux: `systemctl --user restart action-runner-scaler.service`.
+
 Ansible provisions the service user, configuration directories and bootstrap token file. The service reads the token from `bootstrap_token_path` in the configuration.
 
 ## Configuration
