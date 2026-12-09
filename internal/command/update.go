@@ -1,0 +1,73 @@
+package command
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/arcorbis/action-runner-scaler/internal/update"
+)
+
+// updateService replaces the running binary with a verified release and restarts the service.
+func updateService(ctx context.Context, args []string, deps Dependencies, stderr io.Writer) error {
+	flags := flag.NewFlagSet("update", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	version := flags.String("version", "", "release tag to install, of the form vX.Y.Z; the latest release by default")
+	noRestart := flags.Bool("no-restart", false, "leave the service running the old binary")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("update takes no argument, got %q", flags.Arg(0))
+	}
+
+	binary, err := deps.Executable()
+	if err != nil {
+		return fmt.Errorf("locate the executable: %w", err)
+	}
+	binary, err = deps.EvalSymlinks(binary)
+	if err != nil {
+		return fmt.Errorf("resolve the executable path: %w", err)
+	}
+	provenance := deps.Provenance
+	if provenance == nil {
+		provenance = &update.Sigstore{Client: deps.HTTPClient, APIBase: deps.APIBase, Version: deps.Version, Trust: deps.TrustedMaterial}
+	}
+	result, err := update.Run(ctx, update.Config{
+		Client:     deps.HTTPClient,
+		APIBase:    deps.APIBase,
+		Version:    deps.Version,
+		Requested:  *version,
+		GOOS:       deps.GOOS,
+		GOARCH:     deps.GOARCH,
+		TargetPath: binary,
+		Provenance: provenance,
+	})
+	if err != nil {
+		return fmt.Errorf("update: %w", err)
+	}
+	if !result.Updated {
+		_, err = fmt.Fprintf(deps.Stdout, "already at %s\n", result.Tag)
+		return err
+	}
+	if _, err := fmt.Fprintf(deps.Stdout, "updated %s -> %s\n", deps.Version, result.Tag); err != nil {
+		return err
+	}
+	if *noRestart {
+		return nil
+	}
+	name, restartArgs, err := update.RestartCommand(deps.GOOS, deps.Getuid())
+	if err != nil {
+		return fmt.Errorf("the binary is installed but the service did not restart: %w", err)
+	}
+	if err := deps.RunCommand(ctx, name, restartArgs...); err != nil {
+		return fmt.Errorf("the binary is installed but the service did not restart; run %q: %w", strings.Join(append([]string{name}, restartArgs...), " "), err)
+	}
+	return nil
+}

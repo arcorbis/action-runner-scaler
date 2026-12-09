@@ -44,6 +44,11 @@ type Runtime interface {
 	List(ctx context.Context, class sizeclass.Name) ([]string, error)
 }
 
+// Repairer runs podman commands. *podman.Runtime satisfies it.
+type Repairer interface {
+	Output(ctx context.Context, arguments ...string) (string, error)
+}
+
 // Config holds what a Scaler needs. Every field but Random and Logger is required.
 type Config struct {
 	Host       string
@@ -56,6 +61,10 @@ type Config struct {
 	Places     *capacity.Pool
 	// IdleDelay is how long a runner may wait for its job before Scale stops it, when more run than are wanted. It is above zero.
 	IdleDelay time.Duration
+	// Repairer runs the repair when the class pauses. Nil skips the repair.
+	Repairer Repairer
+	// Now is the clock of the crash-loop breaker. Nil reads the system clock.
+	Now func() time.Time
 	// Random is the source of the runner name suffix. Nil reads from the system random generator.
 	Random io.Reader
 	// Logger receives one record per runner start, adoption, surplus stop and exit. Nil discards them.
@@ -72,6 +81,7 @@ type Scaler struct {
 	// counted holds the runners counted in running, by name.
 	countedMu sync.Mutex
 	counted   map[string]*runner
+	breaker   breaker
 	// desired is the last TotalAssignedJobs seen. Scale is never called concurrently, so it needs no lock.
 	desired int
 }
@@ -163,6 +173,7 @@ func (s *Scaler) markBusy(message *scaleset.RunnerScaleSetMessage) {
 		}
 		if r, ok := s.counted[job.RunnerName]; ok {
 			r.busy = true
+			s.breaker.tookJob()
 		}
 	}
 }
@@ -223,9 +234,12 @@ func (s *Scaler) acquire(ctx context.Context, message *scaleset.RunnerScaleSetMe
 	return nil
 }
 
-// start runs one runner container. It reports false, without an error, when the size class is full.
+// start runs one runner container. It reports false, without an error, when the size class is full or paused.
 func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 	class := s.config.Class
+	if s.breaker.isPaused(s.now()) {
+		return false, nil
+	}
 	release, err := s.config.Places.TryAcquire(class.Name)
 	if errors.Is(err, capacity.ErrFull) {
 		return false, nil
@@ -243,7 +257,7 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 		release()
 		return false, fmt.Errorf("start runner %s: %w", name, err)
 	}
-	s.track("runner started", name, false, exited, release)
+	s.track(ctx, "runner started", name, false, exited, release)
 	return true, nil
 }
 
@@ -281,7 +295,8 @@ func (zeroes) Read(p []byte) (int, error) {
 
 // track counts a runner, logs the event, and releases its place once exited is closed.
 // A runner started now is idle until a job starts on it; an adopted one is busy.
-func (s *Scaler) track(event, name string, busy bool, exited <-chan struct{}, release func()) {
+// An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit.
+func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited <-chan struct{}, release func()) {
 	s.countedMu.Lock()
 	s.counted[name] = &runner{started: time.Now(), busy: busy}
 	s.countedMu.Unlock()
@@ -291,10 +306,14 @@ func (s *Scaler) track(event, name string, busy bool, exited <-chan struct{}, re
 		<-exited
 		s.running.Add(-1)
 		s.countedMu.Lock()
+		r := s.counted[name]
 		delete(s.counted, name)
 		s.countedMu.Unlock()
 		release()
 		s.logger.Info("runner exited", slog.String("name", name), slog.String("class", string(s.config.Class.Name)))
+		if r != nil && !r.busy && !r.stopping && ctx.Err() == nil {
+			s.earlyExit(ctx, name)
+		}
 	}()
 }
 
@@ -338,7 +357,7 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("wait for container %s: %w", name, err))
 			continue
 		}
-		s.track("runner adopted", name, true, exited, release)
+		s.track(ctx, "runner adopted", name, true, exited, release)
 	}
 	return errors.Join(failures...)
 }

@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Add the issue to Homelab Infra
-        uses: arcorbis/actions/add-to-project@v1.2.1
+        uses: arcorbis/actions/add-to-project@v1.3.0
         with:
           client-id: ${{ vars.PROJECT_APP_CLIENT_ID }}
           private-key: ${{ secrets.PROJECT_APP_PRIVATE_KEY }}
