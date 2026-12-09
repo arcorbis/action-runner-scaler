@@ -46,11 +46,10 @@ func TestBuildLimitsTheContainerToItsClass(t *testing.T) {
 		cpus   string
 		memory string
 		shm    string
-		work   string
 	}{
-		{"small", "1", "1024m", "256m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=512m"},
-		{"medium", "2", "4096m", "1024m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=2048m"},
-		{"large", "4", "8192m", "2048m", "/home/runner/_work:rw,exec,nosuid,mode=1777,size=4096m"},
+		{"small", "1", "2048m", "256m"},
+		{"medium", "3", "5120m", "1024m"},
+		{"large", "4", "8192m", "2048m"},
 	}
 	for _, c := range cases {
 		t.Run(c.class, func(t *testing.T) {
@@ -66,9 +65,6 @@ func TestBuildLimitsTheContainerToItsClass(t *testing.T) {
 			}
 			if got := valueAfter(arguments, "--shm-size"); got != c.shm {
 				t.Errorf("--shm-size = %q, want %q", got, c.shm)
-			}
-			if !slices.Contains(arguments, c.work) {
-				t.Errorf("no tmpfs %q in %v", c.work, arguments)
 			}
 		})
 	}
@@ -103,8 +99,43 @@ func TestBuildAllowsExecutionInEveryTmpfs(t *testing.T) {
 				t.Errorf("%s: tmpfs %q forbids execution", class.Name, value)
 			}
 		}
-		if mounts != 3 {
-			t.Errorf("%s: %d tmpfs mounts, want 3", class.Name, mounts)
+		if mounts != 1 {
+			t.Errorf("%s: %d tmpfs mounts, want 1", class.Name, mounts)
+		}
+	}
+}
+
+func tmpfsTargets(arguments []string) []string {
+	var targets []string
+	for index, argument := range arguments {
+		if argument != "--tmpfs" || index+1 >= len(arguments) {
+			continue
+		}
+		target, _, _ := strings.Cut(arguments[index+1], ":")
+		targets = append(targets, target)
+	}
+	return targets
+}
+
+func TestBuildKeepsTheWorkAndTemporaryDirectoriesOnTheContainerDisk(t *testing.T) {
+	for _, class := range sizeclass.All() {
+		for _, target := range tmpfsTargets(build(t, string(class.Name)).Arguments) {
+			if target == "/home/runner/_work" || target == "/tmp" {
+				t.Errorf("%s: %s is a tmpfs, so it counts against the memory limit", class.Name, target)
+			}
+		}
+	}
+}
+
+func TestBuildKeepsASmallDiagnosticsTmpfs(t *testing.T) {
+	for _, class := range sizeclass.All() {
+		arguments := build(t, string(class.Name)).Arguments
+		want := "/home/runner/_diag:rw,exec,nosuid,mode=1777,size=64m"
+		if !slices.Contains(arguments, want) {
+			t.Errorf("%s: no tmpfs %q in %v", class.Name, want, arguments)
+		}
+		if got := tmpfsTargets(arguments); !slices.Equal(got, []string{"/home/runner/_diag"}) {
+			t.Errorf("%s: tmpfs targets = %v, want only _diag", class.Name, got)
 		}
 	}
 }
@@ -206,7 +237,7 @@ func TestBuildKeepsTheJITConfigurationOutOfTheArguments(t *testing.T) {
 
 func TestBuildGivesPytestOneWorkerPerCPU(t *testing.T) {
 	arguments := build(t, "medium").Arguments
-	if !slices.Contains(arguments, "PYTEST_XDIST_AUTO_NUM_WORKERS=2") {
+	if !slices.Contains(arguments, "PYTEST_XDIST_AUTO_NUM_WORKERS=3") {
 		t.Errorf("no worker count in %v", arguments)
 	}
 }

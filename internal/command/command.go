@@ -221,7 +221,7 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	if err != nil {
 		return err
 	}
-	runtime, err := newRuntime(cfg, deps, logger)
+	runtime, repairer, err := newRuntime(cfg, deps, logger)
 	if err != nil {
 		return err
 	}
@@ -243,25 +243,26 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 		return err
 	}
 	return serve(ctx, classes, func(ctx context.Context, class sizeclass.Class) error {
-		return serveClass(ctx, class, ids[class.Name], cfg, deps, client, pool, runtime, logger)
+		return serveClass(ctx, class, ids[class.Name], cfg, deps, client, pool, runtime, repairer, logger)
 	})
 }
 
-// newRuntime returns the podman runtime, wrapped by the machine when the configuration names one.
-func newRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger) (scaler.Runtime, error) {
+// newRuntime returns the podman runtime, wrapped by the machine when the configuration names one,
+// and the podman command that repairs the container storage.
+func newRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger) (scaler.Runtime, scaler.Repairer, error) {
 	runtime, err := deps.NewPodman(cfg.Podman.Path, cfg.Podman.Environment, logger)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if cfg.Podman.Machine == "" {
-		return runtime, nil
+		return runtime, runtime, nil
 	}
 	wrapped, err := machine.New(cfg.Podman.Machine, cfg.Podman.MachineIdleDelay, runtime, runtime)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	wrapped.Logger = logger
-	return wrapped, nil
+	return wrapped, runtime, nil
 }
 
 // servedClasses returns the classes of the configuration, from the smallest to the largest.
@@ -302,7 +303,7 @@ func serve(ctx context.Context, classes []sizeclass.Class, serveOne func(context
 }
 
 // serveClass runs the listener of one class. Its session closes after the listener returned, with a context that outlives the cancel.
-func serveClass(ctx context.Context, class sizeclass.Class, scaleSetID int, cfg config.Config, deps Dependencies, client Client, pool *capacity.Pool, runtime scaler.Runtime, logger *slog.Logger) error {
+func serveClass(ctx context.Context, class sizeclass.Class, scaleSetID int, cfg config.Config, deps Dependencies, client Client, pool *capacity.Pool, runtime scaler.Runtime, repairer scaler.Repairer, logger *slog.Logger) error {
 	session, err := client.MessageSessionClient(ctx, scaleSetID, cfg.Host)
 	if err != nil {
 		return fmt.Errorf("open the message session: %w", err)
@@ -329,6 +330,7 @@ func serveClass(ctx context.Context, class sizeclass.Class, scaleSetID int, cfg 
 		Jobs:       session,
 		Configs:    client,
 		Runtime:    runtime,
+		Repairer:   repairer,
 		Places:     pool,
 		IdleDelay:  cfg.RunnerIdleDelay,
 		Logger:     logger,

@@ -43,8 +43,6 @@ func Build(request Request) (Invocation, error) {
 		"--pids-limit", pidsLimit,
 		"--log-driver", logDriver,
 		"--log-opt", logMaximumSize,
-		"--tmpfs", tmpfs(workDirectory, class.WorkMiB),
-		"--tmpfs", tmpfs(temporaryDirectory, temporarySizeMiB),
 		"--tmpfs", tmpfs(diagnosticsDirectory, diagnosticsSizeMiB),
 		"--label", ClassLabel + "=" + string(class.Name),
 		"--env", jitConfigVariable,

@@ -11,11 +11,10 @@ func TestLookupReturnsTheLimitsOfEachClass(t *testing.T) {
 		name      string
 		cpus      int
 		memoryMiB int
-		workMiB   int
 	}{
-		{"small", 1, 1024, 512},
-		{"medium", 2, 4096, 2048},
-		{"large", 4, 8192, 4096},
+		{"small", 1, 2048},
+		{"medium", 3, 5120},
+		{"large", 4, 8192},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -23,10 +22,23 @@ func TestLookupReturnsTheLimitsOfEachClass(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Lookup(%q): %v", c.name, err)
 			}
-			if class.Name != Name(c.name) || class.CPUs != c.cpus || class.MemoryMiB != c.memoryMiB || class.WorkMiB != c.workMiB {
+			if class.Name != Name(c.name) || class.CPUs != c.cpus || class.MemoryMiB != c.memoryMiB {
 				t.Fatalf("Lookup(%q) = %+v", c.name, class)
 			}
 		})
+	}
+}
+
+func TestLookupReturnsTheSharedMemoryOfEachClass(t *testing.T) {
+	want := map[string]int{"small": 256, "medium": 1024, "large": 2048}
+	for name, shm := range want {
+		class, err := Lookup(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if class.ShmMiB != shm {
+			t.Errorf("%s shared memory = %d MiB, want %d", name, class.ShmMiB, shm)
+		}
 	}
 }
 
