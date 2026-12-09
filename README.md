@@ -56,10 +56,16 @@ Once loaded, the unit starts the scaler at each login, so a restart of the host 
 - On macOS, the launchd agent sets `RunAtLoad` and `KeepAlive`. launchd restarts the scaler whenever it exits, at most once every 30 seconds.
 - On Linux, the systemd user unit is wanted by `default.target` and restarts on failure after 30 seconds. A user unit starts at boot, before any login, only when lingering is on for its user (`loginctl enable-linger <user>`).
 
-The scaler does not update itself. To update it, install the new binary over the old one and restart the service:
+`action-runner-scaler update [--version vX.Y.Z] [--no-restart]` replaces the running binary with a release of `arcorbis/action-runner-scaler` and restarts the service. Without `--version`, the command installs the latest release. The command prints `already at <tag>` and changes nothing when the binary already is that release. A binary that does not carry a release tag, such as a development build, always updates.
 
-- macOS: `launchctl kickstart -k gui/$(id -u)/io.github.arcorbis.action-runner-scaler`.
-- Linux: `systemctl --user restart action-runner-scaler.service`.
+The command checks the release before it installs it:
+
+- The binary matches its line in the `SHA256SUMS` asset of the release.
+- The binary has a GitHub build provenance attestation that verifies against the Sigstore public-good trusted root. The attestation names the `release.yml` workflow of `arcorbis/action-runner-scaler` on `main` and the SLSA provenance predicate. The trusted root is fetched with TUF and cached under the user cache directory.
+
+A failed check installs nothing. The command writes the new binary next to the old one and renames it over the old one, so the old binary stays in place on any failure. The `--no-restart` flag skips the restart. The restart runs `launchctl kickstart -k gui/<uid>/io.github.arcorbis.action-runner-scaler` on macOS and `systemctl --user restart action-runner-scaler.service` on Linux.
+
+A host without network access to the GitHub API installs the release binary over the old one by hand and runs the restart command above.
 
 Ansible provisions the service user, configuration directories and bootstrap token file. The service reads the token from `bootstrap_token_path` in the configuration.
 

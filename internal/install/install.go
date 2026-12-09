@@ -27,8 +27,10 @@ type Options struct {
 }
 
 const (
-	launchAgentLabel = "io.github.arcorbis.action-runner-scaler"
-	systemdUnitName  = "action-runner-scaler.service"
+	// LaunchAgentLabel is the launchd label of the service.
+	LaunchAgentLabel = "io.github.arcorbis.action-runner-scaler"
+	// SystemdUnitName is the name of the systemd user unit of the service.
+	SystemdUnitName = "action-runner-scaler.service"
 )
 
 // Write writes the user service unit and returns the command that loads it.
@@ -46,7 +48,7 @@ func Write(options Options) (string, error) {
 	var unitPath, content, loadCommand, logDir string
 	switch options.OS {
 	case "darwin":
-		unitPath = filepath.Join(options.Home, "Library", "LaunchAgents", launchAgentLabel+".plist")
+		unitPath = filepath.Join(options.Home, "Library", "LaunchAgents", LaunchAgentLabel+".plist")
 		logDir = filepath.Join(options.Home, "Library", "Logs", "action-runner-scaler")
 		content = launchAgent(options, logDir)
 		loadCommand = fmt.Sprintf("launchctl bootstrap gui/%d %s", options.UID, shellPath(unitPath))
@@ -56,8 +58,8 @@ func Write(options Options) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		unitPath = filepath.Join(options.Home, ".config", "systemd", "user", systemdUnitName)
-		loadCommand = "systemctl --user daemon-reload && systemctl --user enable --now " + systemdUnitName
+		unitPath = filepath.Join(options.Home, ".config", "systemd", "user", SystemdUnitName)
+		loadCommand = "systemctl --user daemon-reload && systemctl --user enable --now " + SystemdUnitName
 	default:
 		return "", fmt.Errorf("unsupported operating system %q", options.OS)
 	}
@@ -106,7 +108,7 @@ func launchAgent(options Options, logDir string) string {
   <string>%s</string>
 </dict>
 </plist>
-`, launchAgentLabel, xmlText(options.BinaryPath), xmlText(options.ConfigPath),
+`, LaunchAgentLabel, xmlText(options.BinaryPath), xmlText(options.ConfigPath),
 		xmlText(filepath.Join(logDir, "stdout.log")), xmlText(filepath.Join(logDir, "stderr.log")))
 }
 
