@@ -67,6 +67,8 @@ A failed check installs nothing. The command writes the new binary next to the o
 
 A host without network access to the GitHub API installs the release binary over the old one by hand and runs the restart command above.
 
+A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `class paused after repeated early exits` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs a failure of either without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
+
 Ansible provisions the service user, configuration directories and bootstrap token file. The service reads the token from `bootstrap_token_path` in the configuration.
 
 ## Configuration
@@ -107,3 +109,11 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `bitwarden.secret_id` | a UUID |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required |
+
+Each runner container has these limits. The work directory and `/tmp` live on the container disk and go away with the container. `/dev/shm` counts against the memory limit.
+
+| Class | CPUs | Memory | Shared memory |
+|---|---|---|---|
+| `small` | 1 | 2048 MiB | 256 MiB |
+| `medium` | 3 | 5120 MiB | 1024 MiB |
+| `large` | 4 | 8192 MiB | 2048 MiB |

@@ -5,10 +5,7 @@ const ClassLabel = "action-runner-scaler.class"
 
 const (
 	runnerUser           = "runner"
-	workDirectory        = "/home/runner/_work"
 	diagnosticsDirectory = "/home/runner/_diag"
-	temporaryDirectory   = "/tmp"
-	temporarySizeMiB     = 256
 	diagnosticsSizeMiB   = 64
 	pidsLimit            = "2048"
 	logDriver            = "k8s-file"
