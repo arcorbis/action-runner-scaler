@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.0.0...v1.1.0) (2026-12-09)
+
+
+### Features
+
+* **scaler:** fit the size classes and pause a crash-looping class ([#75](https://github.com/arcorbis/action-runner-scaler/issues/75)) ([24a9a97](https://github.com/arcorbis/action-runner-scaler/commit/24a9a972df4b97a29c3a0338b31122d6e7bfe95e))
+* **update:** add the update command ([#73](https://github.com/arcorbis/action-runner-scaler/issues/73)) ([a83a9af](https://github.com/arcorbis/action-runner-scaler/commit/a83a9afb67f56688f86efe6237d6d966a86dadb7))
+
 ## 1.0.0 (2026-12-04)
 
 
