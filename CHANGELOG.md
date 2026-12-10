@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.1.0...v1.2.0) (2026-12-10)
+
+
+### Features
+
+* **scaler:** pin each runner to its own CPUs ([#78](https://github.com/arcorbis/action-runner-scaler/issues/78)) ([b786bb1](https://github.com/arcorbis/action-runner-scaler/commit/b786bb121e1208add6c491f25c50820cb92e1a07))
+
 ## [1.1.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.0.0...v1.1.0) (2026-12-09)
 
 
