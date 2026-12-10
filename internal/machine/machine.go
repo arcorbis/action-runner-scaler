@@ -102,6 +102,22 @@ func (m *Machine) List(ctx context.Context, class sizeclass.Name) ([]string, err
 	return m.inner.List(ctx, class)
 }
 
+// CPUSet ensures the machine runs, then reads the CPUs of the container.
+func (m *Machine) CPUSet(ctx context.Context, name string) ([]int, error) {
+	if err := m.ensureIdleBound(ctx); err != nil {
+		return nil, err
+	}
+	return m.inner.CPUSet(ctx, name)
+}
+
+// HostCPUs ensures the machine runs, then reads its number of CPUs.
+func (m *Machine) HostCPUs(ctx context.Context) (int, error) {
+	if err := m.ensureIdleBound(ctx); err != nil {
+		return 0, err
+	}
+	return m.inner.HostCPUs(ctx)
+}
+
 // acquire ensures the machine runs and counts one container, so that no idle timer stops it before the container exists.
 func (m *Machine) acquire(ctx context.Context) error {
 	m.mu.Lock()
