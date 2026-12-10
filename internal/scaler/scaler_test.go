@@ -47,11 +47,16 @@ func newRig(t *testing.T, places int) *rig {
 
 func newRigWithRandom(t *testing.T, places int, random io.Reader) *rig {
 	t.Helper()
+	return newRigWith(t, places, testHostCPUs, random)
+}
+
+func newRigWith(t *testing.T, places, hostCPUs int, random io.Reader) *rig {
+	t.Helper()
 	class, err := sizeclass.Lookup("small")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := capacity.New(map[sizeclass.Name]int{"small": places})
+	pool, err := capacity.New(map[sizeclass.Name]int{"small": places}, hostCPUs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +122,7 @@ func TestNewRejectsAMissingOrInvalidField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := capacity.New(map[sizeclass.Name]int{"small": 1})
+	pool, err := capacity.New(map[sizeclass.Name]int{"small": 1}, testHostCPUs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +432,7 @@ func TestAClassTheHostDoesNotServeIsAnError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := capacity.New(map[sizeclass.Name]int{"small": 1})
+	pool, err := capacity.New(map[sizeclass.Name]int{"small": 1}, testHostCPUs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,6 +667,9 @@ func TestTheNameSuffixFromTheGivenSource(t *testing.T) {
 		}
 	})
 }
+
+// testHostCPUs leaves 63 usable CPUs, more than any test of places needs.
+const testHostCPUs = 64
 
 const (
 	leftoverA = "mac-mini-small-aaaaaaaa"
@@ -952,4 +960,161 @@ func TestAdoptAndStopAreLoggedWithNameAndClass(t *testing.T) {
 			t.Fatalf("%d adopted records, want 1", got)
 		}
 	})
+}
+
+func argumentOf(t *testing.T, invocation containerspec.Invocation, flag string) string {
+	t.Helper()
+	return argumentAfter(t, invocation.Arguments, flag)
+}
+
+func TestStartPinsEachRunnerToTheLowestFreeCPUs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 3)
+		if err := r.scaler.Scale(context.Background(), message(3, 1, 2, 3)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		invocations := r.runtime.Invocations()
+		if len(invocations) != 3 {
+			t.Fatalf("%d runs, want 3", len(invocations))
+		}
+		for i, want := range []string{"0", "1", "2"} {
+			if got := argumentOf(t, invocations[i], "--cpuset-cpus"); got != want {
+				t.Errorf("run %d: --cpuset-cpus = %q, want %q", i, got, want)
+			}
+		}
+		// A released CPU is reused by the next runner.
+		r.runtime.Exit(1)
+		synctest.Wait()
+		if err := r.scaler.Scale(context.Background(), message(3)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		invocations = r.runtime.Invocations()
+		if got := argumentOf(t, invocations[3], "--cpuset-cpus"); got != "1" {
+			t.Errorf("run after the exit: --cpuset-cpus = %q, want 1", got)
+		}
+	})
+}
+
+func TestAdoptTakesTheCPUsOfTheContainer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 3)
+		r.runtime.leftovers = []string{leftoverA}
+		r.runtime.cpusets = map[string][]int{leftoverA: {3}}
+		if err := r.scaler.Adopt(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.scaler.Scale(context.Background(), message(3, 1, 2)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if got := r.runtime.Waited(); !slices.Equal(got, []string{leftoverA}) {
+			t.Fatalf("Wait calls = %v, want the leftover", got)
+		}
+		invocations := r.runtime.Invocations()
+		if len(invocations) != 2 {
+			t.Fatalf("%d runs, want 2", len(invocations))
+		}
+		for i, want := range []string{"0", "1"} {
+			if got := argumentOf(t, invocations[i], "--cpuset-cpus"); got != want {
+				t.Errorf("run %d: --cpuset-cpus = %q, want %q", i, got, want)
+			}
+		}
+		// The exits free CPUs 0 and 3; CPU 1 stays held.
+		r.runtime.ExitAdopted(leftoverA)
+		r.runtime.Exit(0)
+		synctest.Wait()
+		if err := r.scaler.Scale(context.Background(), message(3)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		invocations = r.runtime.Invocations()
+		if len(invocations) != 4 {
+			t.Fatalf("%d runs, want 4", len(invocations))
+		}
+		for i, want := range []string{"0", "2"} {
+			if got := argumentOf(t, invocations[2+i], "--cpuset-cpus"); got != want {
+				t.Errorf("run %d after the exits: --cpuset-cpus = %q, want %q", 2+i, got, want)
+			}
+		}
+	})
+}
+
+func TestAdoptStopsAContainerWhoseCPUsConflict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 3)
+		r.runtime.leftovers = []string{leftoverA, leftoverB}
+		r.runtime.cpusets = map[string][]int{leftoverA: {2}, leftoverB: {2}}
+		if err := r.scaler.Adopt(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if got := r.runtime.Stopped(); !slices.Equal(got, []string{leftoverB}) {
+			t.Fatalf("Stop calls = %v, want the second container", got)
+		}
+		if got := r.runtime.Waited(); !slices.Equal(got, []string{leftoverA}) {
+			t.Fatalf("Wait calls = %v, want the first container", got)
+		}
+		if got := r.scaler.Running(); got != 1 {
+			t.Fatalf("Running = %d, want 1", got)
+		}
+		if got := r.free(t); got != 2 {
+			t.Fatalf("Free = %d, want 2", got)
+		}
+		if logs := r.logs.String(); !strings.Contains(logs, leftoverB) || !strings.Contains(logs, "taken") {
+			t.Fatalf("logs %q do not name the container and the reason", logs)
+		}
+	})
+}
+
+func TestAdoptStopsAContainerWhoseCPUsAreUnreadable(t *testing.T) {
+	cases := []struct {
+		name   string
+		setup  func(*fakeRuntime)
+		reason string
+	}{
+		{"error", func(f *fakeRuntime) { f.cpusetErr = map[string]error{leftoverA: errors.New("no cpuset")} }, "no cpuset"},
+		{"wrong count", func(f *fakeRuntime) { f.cpusets = map[string][]int{leftoverA: {0, 1}} }, "got 2"},
+		{"out of range", func(f *fakeRuntime) { f.cpusets = map[string][]int{leftoverA: {99}} }, "out of range"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, 3)
+				r.runtime.leftovers = []string{leftoverA}
+				c.setup(r.runtime)
+				if err := r.scaler.Adopt(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if got := r.runtime.Stopped(); !slices.Equal(got, []string{leftoverA}) {
+					t.Fatalf("Stop calls = %v, want the container", got)
+				}
+				if got := r.runtime.Waited(); len(got) != 0 {
+					t.Fatalf("Wait calls = %v, want none", got)
+				}
+				if got := r.scaler.Running(); got != 0 {
+					t.Fatalf("Running = %d, want 0", got)
+				}
+				if got := r.free(t); got != 3 {
+					t.Fatalf("Free = %d, want 3", got)
+				}
+				if logs := r.logs.String(); !strings.Contains(logs, leftoverA) || !strings.Contains(logs, c.reason) {
+					t.Fatalf("logs %q do not name the container and the reason %q", logs, c.reason)
+				}
+			})
+		})
+	}
+}
+
+func TestAdoptReportsAFailedStopOfAContainerWithUnreadableCPUs(t *testing.T) {
+	r := newRig(t, 3)
+	r.runtime.leftovers = []string{leftoverA}
+	r.runtime.cpusetErr = map[string]error{leftoverA: errors.New("no cpuset")}
+	r.runtime.stopErr = map[string]error{leftoverA: errors.New("stop refused")}
+	err := r.scaler.Adopt(context.Background())
+	if err == nil || !strings.Contains(err.Error(), leftoverA) {
+		t.Fatalf("Adopt error = %v, want one naming the container", err)
+	}
 }

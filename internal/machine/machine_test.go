@@ -119,8 +119,11 @@ type fakeRuntime struct {
 	waits    []string
 	stops    []string
 	lists    []sizeclass.Name
-	waitExit chan struct{}
-	closed   []string
+	cpuSets  []string
+	// hostCalls counts the HostCPUs calls.
+	hostCalls int
+	waitExit  chan struct{}
+	closed    []string
 	// waitClosed is set once waitExit is closed.
 	waitClosed bool
 }
@@ -193,6 +196,20 @@ func (f *fakeRuntime) List(_ context.Context, class sizeclass.Name) ([]string, e
 	defer f.mu.Unlock()
 	f.lists = append(f.lists, class)
 	return []string{"listed"}, nil
+}
+
+func (f *fakeRuntime) CPUSet(_ context.Context, name string) ([]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cpuSets = append(f.cpuSets, name)
+	return []int{4, 5}, nil
+}
+
+func (f *fakeRuntime) HostCPUs(context.Context) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hostCalls++
+	return 6, nil
 }
 
 func (f *fakeRuntime) closeWait() {
@@ -668,5 +685,45 @@ func TestNilLoggerDiscards(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(idleDelay)
 		synctest.Wait()
+	})
+}
+
+func TestCPUSetAndHostCPUsEnsureTheMachineThenDelegate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, "stopped")
+		ctx := context.Background()
+		cpus, err := r.machine.CPUSet(ctx, "x")
+		if err != nil || !slices.Equal(cpus, []int{4, 5}) {
+			t.Fatalf("CPUSet = %v, %v", cpus, err)
+		}
+		r.commands.setState("stopped")
+		host, err := r.machine.HostCPUs(ctx)
+		if err != nil || host != 6 {
+			t.Fatalf("HostCPUs = %d, %v", host, err)
+		}
+		if n := r.commands.count(startCall); n != 2 {
+			t.Fatalf("starts = %d, want 2; calls %q", n, r.commands.Calls())
+		}
+		if !slices.Equal(r.inner.cpuSets, []string{"x"}) || r.inner.hostCalls != 1 {
+			t.Fatalf("delegation: cpuSets %q hostCalls %d", r.inner.cpuSets, r.inner.hostCalls)
+		}
+	})
+}
+
+func TestCPUSetAndHostCPUsReturnTheStartErrorWithoutDelegating(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, "stopped")
+		cause := errors.New("start-boom")
+		r.commands.startErr = cause
+		ctx := context.Background()
+		if _, err := r.machine.CPUSet(ctx, "x"); !errors.Is(err, cause) {
+			t.Fatalf("CPUSet error = %v", err)
+		}
+		if _, err := r.machine.HostCPUs(ctx); !errors.Is(err, cause) {
+			t.Fatalf("HostCPUs error = %v", err)
+		}
+		if len(r.inner.cpuSets)+r.inner.hostCalls != 0 {
+			t.Fatal("inner call after a failed start")
+		}
 	})
 }

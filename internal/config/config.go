@@ -313,7 +313,7 @@ func checkClasses(maxima map[string]int, host string) (map[sizeclass.Name]int, e
 	for class, maximum := range maxima {
 		limits[sizeclass.Name(class)] = maximum
 	}
-	if _, err := capacity.New(limits); err != nil {
+	if err := capacity.ValidateLimits(limits); err != nil {
 		return nil, fmt.Errorf("classes: %w", err)
 	}
 	for class := range limits {
