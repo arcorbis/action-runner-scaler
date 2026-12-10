@@ -56,7 +56,7 @@ func TestNewNameIsAcceptedByTheContainerBuilder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := containerspec.Request{Class: class, Image: "image", RunnerName: name, JITConfig: "config", CPUs: []int{0}}
+	request := containerspec.Request{Class: class, Image: "image", RunnerName: name, JITConfig: "config"}
 	if _, err := containerspec.Build(request); err != nil {
 		t.Fatalf("Build refused %q: %v", name, err)
 	}

@@ -2,7 +2,6 @@ package containerspec
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -21,11 +20,7 @@ func request(t *testing.T, class string) Request {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cpus := make([]int, found.CPUs)
-	for i := range cpus {
-		cpus[i] = i
-	}
-	return Request{Class: found, Image: testImage, RunnerName: testName, JITConfig: testSecret, CPUs: cpus}
+	return Request{Class: found, Image: testImage, RunnerName: testName, JITConfig: testSecret}
 }
 
 func build(t *testing.T, class string) Invocation {
@@ -303,60 +298,5 @@ func TestBuildErrorsNeverQuoteTheJITConfiguration(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), testSecret) {
 		t.Fatalf("error %q quotes the JIT configuration", err)
-	}
-}
-
-func TestBuildPinsTheContainerToItsCPUs(t *testing.T) {
-	cases := []struct {
-		class string
-		cpus  []int
-		want  string
-	}{
-		{"small", []int{0}, "0"},
-		{"small", []int{4}, "4"},
-		{"medium", []int{2, 3, 4}, "2,3,4"},
-		{"medium", []int{0, 2, 5}, "0,2,5"},
-		{"large", []int{1, 2, 3, 4}, "1,2,3,4"},
-	}
-	for _, c := range cases {
-		t.Run(c.class+" "+c.want, func(t *testing.T) {
-			r := request(t, c.class)
-			r.CPUs = c.cpus
-			invocation, err := Build(r)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := valueAfter(invocation.Arguments, "--cpuset-cpus"); got != c.want {
-				t.Errorf("--cpuset-cpus = %q, want %q", got, c.want)
-			}
-			if got := valueAfter(invocation.Arguments, "--cpus"); got != strconv.Itoa(r.Class.CPUs) {
-				t.Errorf("--cpus = %q, want it kept", got)
-			}
-		})
-	}
-}
-
-func TestBuildRefusesAnInvalidCPUList(t *testing.T) {
-	cases := []struct {
-		name  string
-		class string
-		cpus  []int
-	}{
-		{"missing", "small", nil},
-		{"too few", "medium", []int{0, 1}},
-		{"too many", "small", []int{0, 1}},
-		{"duplicate", "medium", []int{1, 1, 2}},
-		{"negative", "small", []int{-1}},
-		{"negative among others", "medium", []int{-1, 0, 1}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			r := request(t, c.class)
-			r.CPUs = c.cpus
-			_, err := Build(r)
-			if err == nil || !strings.Contains(err.Error(), "CPU") {
-				t.Fatalf("error = %v, want one naming the CPUs", err)
-			}
-		})
 	}
 }

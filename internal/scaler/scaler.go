@@ -42,10 +42,6 @@ type Runtime interface {
 	Wait(ctx context.Context, name string) (<-chan struct{}, error)
 	// List returns the names of the containers of a size class, running or not.
 	List(ctx context.Context, class sizeclass.Name) ([]string, error)
-	// CPUSet returns the CPUs the container of that name is pinned to, in ascending order.
-	CPUSet(ctx context.Context, name string) ([]int, error)
-	// HostCPUs returns the number of CPUs of the host that runs the containers.
-	HostCPUs(ctx context.Context) (int, error)
 }
 
 // Repairer runs podman commands. *podman.Runtime satisfies it.
@@ -244,7 +240,7 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 	if s.breaker.isPaused(s.now()) {
 		return false, nil
 	}
-	cpus, release, err := s.config.Places.TryAcquire(class.Name)
+	release, err := s.config.Places.TryAcquire(class.Name)
 	if errors.Is(err, capacity.ErrFull) {
 		return false, nil
 	}
@@ -256,7 +252,7 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 		release()
 		return false, fmt.Errorf("name a runner: %w", err)
 	}
-	exited, err := s.launch(ctx, name, cpus)
+	exited, err := s.launch(ctx, name)
 	if err != nil {
 		release()
 		return false, fmt.Errorf("start runner %s: %w", name, err)
@@ -265,7 +261,7 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 	return true, nil
 }
 
-func (s *Scaler) launch(ctx context.Context, name string, cpus []int) (<-chan struct{}, error) {
+func (s *Scaler) launch(ctx context.Context, name string) (<-chan struct{}, error) {
 	config, err := s.config.Configs.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name}, s.config.ScaleSetID)
 	if err != nil {
 		return nil, fmt.Errorf("generate the JIT configuration: %w", err)
@@ -277,7 +273,6 @@ func (s *Scaler) launch(ctx context.Context, name string, cpus []int) (<-chan st
 		Class:      s.config.Class,
 		Image:      s.config.Image,
 		RunnerName: name,
-		CPUs:       cpus,
 		JITConfig:  config.EncodedJITConfig,
 	})
 	if err != nil {
@@ -343,18 +338,17 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 		if s.isCounted(name) {
 			continue
 		}
-		release, reason, err := s.adoptPlace(ctx, name)
-		if err != nil {
-			failures = append(failures, fmt.Errorf("adopt container %s: %w", name, err))
-			continue
-		}
-		if release == nil {
-			// The container cannot be adopted: it is surplus.
+		release, err := s.config.Places.TryAcquire(class)
+		if errors.Is(err, capacity.ErrFull) {
 			if err := s.config.Runtime.Stop(ctx, name); err != nil {
 				failures = append(failures, fmt.Errorf("stop surplus container %s: %w", name, err))
 				continue
 			}
-			s.logger.Info("runner stopped", slog.String("name", name), slog.String("class", string(class)), slog.Any("reason", reason))
+			s.logger.Info("runner stopped", slog.String("name", name), slog.String("class", string(class)))
+			continue
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("adopt container %s: %w", name, err))
 			continue
 		}
 		exited, err := s.config.Runtime.Wait(ctx, name)
@@ -366,24 +360,4 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 		s.track(ctx, "runner adopted", name, true, exited, release)
 	}
 	return errors.Join(failures...)
-}
-
-// adoptPlace takes the place and the CPUs the container holds.
-// It returns a nil release and the reason when the container cannot be adopted:
-// its cpuset is unreadable or invalid, a CPU is held, or the class is full.
-// A class the host does not serve is an error.
-func (s *Scaler) adoptPlace(ctx context.Context, name string) (release func(), reason, err error) {
-	class := s.config.Class.Name
-	if _, err := s.config.Places.Free(class); err != nil {
-		return nil, nil, err
-	}
-	cpus, err := s.config.Runtime.CPUSet(ctx, name)
-	if err != nil {
-		return nil, err, nil
-	}
-	_, release, err = s.config.Places.TryAcquireCPUs(class, cpus)
-	if err != nil {
-		return nil, err, nil
-	}
-	return release, nil, nil
 }

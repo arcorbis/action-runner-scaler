@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -185,15 +184,12 @@ func (l *fakeListener) Run(ctx context.Context, scaler listener.Scaler) error {
 }
 
 type fakePodman struct {
-	mu      sync.Mutex
-	path    string
-	env     []string
-	outputs [][]string
-	listed  []sizeclass.Name
-	waited  []string
-	// hostCPUs is what HostCPUs returns; zero means 16. hostErr, when set, replaces it.
-	hostCPUs int
-	hostErr  error
+	mu       sync.Mutex
+	path     string
+	env      []string
+	outputs  [][]string
+	listed   []sizeclass.Name
+	waited   []string
 	started  []containerspec.Invocation
 	existing map[sizeclass.Name][]string
 	gone     []chan struct{}
@@ -217,18 +213,6 @@ func (p *fakePodman) List(_ context.Context, class sizeclass.Name) ([]string, er
 	defer p.mu.Unlock()
 	p.listed = append(p.listed, class)
 	return p.existing[class], nil
-}
-func (p *fakePodman) CPUSet(context.Context, string) ([]int, error) { return []int{0}, nil }
-func (p *fakePodman) HostCPUs(context.Context) (int, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.hostErr != nil {
-		return 0, p.hostErr
-	}
-	if p.hostCPUs == 0 {
-		return 16, nil
-	}
-	return p.hostCPUs, nil
 }
 func (p *fakePodman) Output(_ context.Context, arguments ...string) (string, error) {
 	p.mu.Lock()
@@ -651,60 +635,5 @@ func TestArguments(t *testing.T) {
 				t.Error("a dependency ran")
 			}
 		})
-	}
-}
-
-func TestThePoolGetsTheCPUCountOfTheHost(t *testing.T) {
-	// Four small runners need four CPUs and the host keeps one: five CPUs fit, four do not.
-	cases := []struct {
-		hostCPUs int
-		fits     bool
-	}{{5, true}, {4, false}}
-	for _, c := range cases {
-		t.Run(strconv.Itoa(c.hostCPUs), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				h := newHarness(secrets.Key{})
-				h.podman.hostCPUs = c.hostCPUs
-				path := writeConfig(t, writeToken(t), map[string]int{"small": 4}, "")
-				ctx, cancel := context.WithCancel(context.Background())
-				done := make(chan error, 1)
-				go func() { done <- Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{}) }()
-				synctest.Wait()
-				if c.fits {
-					if h.listener(11) == nil {
-						t.Error("no listener runs although the classes fit")
-					}
-					cancel()
-					if err := <-done; err != nil {
-						t.Fatalf("Run = %v", err)
-					}
-					h.podman.finish()
-					return
-				}
-				cancel()
-				err := <-done
-				if err == nil || !strings.Contains(err.Error(), "4") || !strings.Contains(err.Error(), "3") {
-					t.Fatalf("Run = %v, want an error naming the 4 CPUs needed and the 3 usable", err)
-				}
-				if h.clientNew.Load() != 0 {
-					t.Error("GitHub was reached")
-				}
-			})
-		})
-	}
-}
-
-func TestAHostCPUCountFailureStopsTheStart(t *testing.T) {
-	h := newHarness(secrets.Key{})
-	h.podman.hostErr = errors.New("invented info failure")
-	path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	err := Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "invented info failure") {
-		t.Fatalf("Run = %v, want the failure", err)
-	}
-	if h.clientNew.Load() != 0 {
-		t.Error("GitHub was reached")
 	}
 }

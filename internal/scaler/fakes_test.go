@@ -84,26 +84,7 @@ type fakeRuntime struct {
 	stopped   []string
 	waited    []string
 	adopted   map[string]chan struct{}
-	// cpusets is what CPUSet returns by name; a name absent from it gets the CPU of its rank in leftovers.
-	cpusets   map[string][]int
-	cpusetErr map[string]error
 }
-
-// CPUSet returns the cpuset set for the name, the error set for it, or one CPU by the rank of the name in leftovers.
-func (f *fakeRuntime) CPUSet(_ context.Context, name string) ([]int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.cpusetErr[name]; err != nil {
-		return nil, err
-	}
-	if cpus, ok := f.cpusets[name]; ok {
-		return slices.Clone(cpus), nil
-	}
-	return []int{slices.Index(f.leftovers, name)}, nil
-}
-
-// HostCPUs is not used by the scaler.
-func (f *fakeRuntime) HostCPUs(context.Context) (int, error) { return testHostCPUs, nil }
 
 func (f *fakeRuntime) Run(_ context.Context, invocation containerspec.Invocation) (<-chan struct{}, error) {
 	f.mu.Lock()

@@ -217,16 +217,11 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	if err != nil {
 		return err
 	}
+	pool, err := capacity.New(cfg.Classes)
+	if err != nil {
+		return err
+	}
 	runtime, repairer, err := newRuntime(cfg, deps, logger)
-	if err != nil {
-		return err
-	}
-	// The machine starts for this call, so the CPU count is the one the containers see.
-	hostCPUs, err := runtime.HostCPUs(ctx)
-	if err != nil {
-		return err
-	}
-	pool, err := capacity.New(cfg.Classes, hostCPUs)
 	if err != nil {
 		return err
 	}

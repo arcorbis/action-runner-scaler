@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/arcorbis/action-runner-scaler/internal/containerspec"
@@ -111,33 +110,6 @@ func (r *Runtime) List(ctx context.Context, class sizeclass.Name) ([]string, err
 		}
 	}
 	return names, nil
-}
-
-// CPUSet returns the CPUs a container is pinned to, in ascending order.
-// A container with no cpuset or an unreadable one is an error.
-func (r *Runtime) CPUSet(ctx context.Context, name string) ([]int, error) {
-	output, err := r.output(ctx, "inspect", "--format", "{{.HostConfig.CpusetCpus}}", "--", name)
-	if err != nil {
-		return nil, fmt.Errorf("read the cpuset of container %s: %w", name, err)
-	}
-	cpus, err := parseCPUSet(output)
-	if err != nil {
-		return nil, fmt.Errorf("read the cpuset of container %s: %w", name, err)
-	}
-	return cpus, nil
-}
-
-// HostCPUs returns the number of CPUs of the host that runs the containers: the podman machine, when there is one.
-func (r *Runtime) HostCPUs(ctx context.Context) (int, error) {
-	output, err := r.output(ctx, "info", "--format", "{{.Host.CPUs}}")
-	if err != nil {
-		return 0, fmt.Errorf("read the CPU count of the host: %w", err)
-	}
-	cpus, err := strconv.Atoi(strings.TrimSpace(output))
-	if err != nil || cpus < 1 {
-		return 0, fmt.Errorf("CPU count of the host %q is not a positive number", strings.TrimSpace(output))
-	}
-	return cpus, nil
 }
 
 // Output runs podman with the arguments in the base environment, waits for it and returns its standard output.
