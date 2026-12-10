@@ -9,9 +9,11 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/sizeclass"
 )
 
-// Request is what one runner container needs: its class, its image, its unique name and its JIT configuration.
+// Request is what one runner container needs: its class, the CPUs it is pinned to, its image, its unique name and its JIT configuration.
 type Request struct {
-	Class      sizeclass.Class
+	Class sizeclass.Class
+	// CPUs holds exactly Class.CPUs distinct, non-negative CPU indices.
+	CPUs       []int
 	Image      string
 	RunnerName string
 	JITConfig  string
@@ -37,6 +39,7 @@ func Build(request Request) (Invocation, error) {
 		"--cap-drop", droppedCapability,
 		"--security-opt", securityOption,
 		"--cpus", strconv.Itoa(class.CPUs),
+		"--cpuset-cpus", joinCPUs(request.CPUs),
 		"--memory", mebibytes(class.MemoryMiB),
 		"--memory-swap", mebibytes(class.MemoryMiB),
 		"--shm-size", mebibytes(class.ShmMiB),
@@ -58,6 +61,9 @@ func Build(request Request) (Invocation, error) {
 func validate(request Request) error {
 	if request.Class.Name == "" {
 		return errors.New("size class is missing")
+	}
+	if err := validateCPUs(request.Class, request.CPUs); err != nil {
+		return err
 	}
 	if request.Image == "" {
 		return errors.New("image is missing")
@@ -95,4 +101,29 @@ func mebibytes(amount int) string {
 
 func tmpfs(directory string, sizeMiB int) string {
 	return fmt.Sprintf("%s:%s,size=%dm", directory, tmpfsOptions, sizeMiB)
+}
+
+func validateCPUs(class sizeclass.Class, cpus []int) error {
+	if len(cpus) != class.CPUs {
+		return fmt.Errorf("class %s needs %d CPUs, got %d", class.Name, class.CPUs, len(cpus))
+	}
+	seen := make(map[int]bool, len(cpus))
+	for _, cpu := range cpus {
+		if cpu < 0 {
+			return fmt.Errorf("CPU %d is negative", cpu)
+		}
+		if seen[cpu] {
+			return fmt.Errorf("CPU %d is listed twice", cpu)
+		}
+		seen[cpu] = true
+	}
+	return nil
+}
+
+func joinCPUs(cpus []int) string {
+	parts := make([]string, len(cpus))
+	for i, cpu := range cpus {
+		parts[i] = strconv.Itoa(cpu)
+	}
+	return strings.Join(parts, ",")
 }

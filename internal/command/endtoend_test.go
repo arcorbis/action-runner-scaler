@@ -207,6 +207,10 @@ func (p *recordingPodman) Wait(context.Context, string) (<-chan struct{}, error)
 	return make(chan struct{}), nil
 }
 
+func (p *recordingPodman) CPUSet(context.Context, string) ([]int, error) { return []int{0}, nil }
+
+func (p *recordingPodman) HostCPUs(context.Context) (int, error) { return 8, nil }
+
 func (p *recordingPodman) List(context.Context, sizeclass.Name) ([]string, error) { return nil, nil }
 
 func (p *recordingPodman) Output(_ context.Context, arguments ...string) (string, error) {
@@ -292,9 +296,9 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		if n := countContaining(invocation.Environment, jitSentinel); n != 1 {
 			t.Errorf("environment %q holds the JIT configuration %d times, want once", invocation.Environment, n)
 		}
-		// Adopt lists first and starts the machine; Run then finds it running.
+		// The host CPU count starts the machine; Adopt and Run then find it running.
 		inspect := "machine inspect --format {{.State}} " + machineName
-		wantCommands := []string{inspect, "machine start " + machineName, inspect}
+		wantCommands := []string{inspect, "machine start " + machineName, inspect, inspect}
 		if !slices.Equal(commands, wantCommands) {
 			t.Errorf("podman commands = %q, want %q", commands, wantCommands)
 		}
