@@ -89,8 +89,12 @@ func (k *Record) add(attr slog.Attr, prefix string) {
 	value := attr.Value.Resolve()
 	key := prefix + attr.Key
 	if value.Kind() == slog.KindGroup {
+		inner := prefix
+		if attr.Key != "" {
+			inner = key + "."
+		}
 		for _, member := range value.Group() {
-			k.add(member, key+".")
+			k.add(member, inner)
 		}
 		return
 	}

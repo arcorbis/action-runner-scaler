@@ -328,8 +328,11 @@ func TestStopFailureIsLoggedAndTheNextRunInspectsAgain(t *testing.T) {
 		time.Sleep(idleDelay)
 		synctest.Wait()
 		failed := r.checkMachineEvent(t, "machine.stop.failed")
-		if got := failed.Attributes["error"].String(); !strings.Contains(got, "stop-boom") {
-			t.Fatalf("error = %q, want the failure", got)
+		if got := failed.Attributes["error.type"].String(); got != "*errors.errorString" {
+			t.Fatalf("error.type = %q, want *errors.errorString", got)
+		}
+		if strings.Contains(r.logs.String(), "stop-boom") {
+			t.Fatalf("the log holds the error message: %s", r.logs)
 		}
 		r.run(t, "b")
 		assertCalls(t, r.commands, inspectCall, psCall, stopCall, inspectCall)
@@ -492,8 +495,11 @@ func TestIdleExpiryWithAFailingPsDoesNotStopAndLogsTheError(t *testing.T) {
 		r.idle(t)
 		assertCalls(t, r.commands, inspectCall, psCall)
 		failed := r.checkMachineEvent(t, "machine.list.failed")
-		if got := failed.Attributes["error"].String(); !strings.Contains(got, "ps-boom") {
-			t.Fatalf("error = %q, want the failure", got)
+		if got := failed.Attributes["error.type"].String(); got != "*errors.errorString" {
+			t.Fatalf("error.type = %q, want *errors.errorString", got)
+		}
+		if strings.Contains(r.logs.String(), "ps-boom") {
+			t.Fatalf("the log holds the error message: %s", r.logs)
 		}
 	})
 }
@@ -539,4 +545,44 @@ func TestNilLoggerDiscards(t *testing.T) {
 		time.Sleep(idleDelay)
 		synctest.Wait()
 	})
+}
+
+// panickingCommands panics on `podman ps` and runs every other command on the fake.
+type panickingCommands struct{ *podmantest.Commands }
+
+func (c panickingCommands) Output(ctx context.Context, arguments ...string) (string, error) {
+	if len(arguments) > 0 && arguments[0] == "ps" {
+		panic("invented ps panic")
+	}
+	return c.Commands.Output(ctx, arguments...)
+}
+
+func TestAPanicInTheIdleTimerWritesScalerPanickedAndExitsWithTwo(t *testing.T) {
+	if loggingtest.IsChild(t) {
+		inner := &runnertest.Runtime{}
+		machine, err := podman.NewMachine(testMachine, time.Millisecond, panickingCommands{&podmantest.Commands{State: "running"}}, inner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		machine.Logger = loggingtest.StderrLogger(t)
+		if _, err := machine.Run(context.Background(), named("a")); err != nil {
+			t.Fatal(err)
+		}
+		inner.ExitName("a")
+		time.Sleep(10 * time.Second)
+		return
+	}
+	exit := loggingtest.RunChild(t)
+	if exit.Code != 2 {
+		t.Fatalf("exit code %d, want 2: %s", exit.Code, exit.Stderr)
+	}
+	var panicked []string
+	for line := range strings.Lines(exit.Stderr) {
+		if strings.Contains(line, `"event_name":"scaler.panicked"`) {
+			panicked = append(panicked, line)
+		}
+	}
+	if len(panicked) != 1 || !strings.Contains(panicked[0], `podman_test.panickingCommands.Output()`) || !strings.Contains(panicked[0], `(*Machine).expire(`) {
+		t.Fatalf("scaler.panicked lines = %q, want one naming the command and the idle timer", panicked)
+	}
 }

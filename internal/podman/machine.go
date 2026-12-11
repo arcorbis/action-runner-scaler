@@ -178,7 +178,9 @@ func (m *Machine) cancelTimer() {
 
 // expire stops the machine when the timer of that generation is still the current one, no container is counted
 // and `podman ps` lists no container of any kind.
+// A panic is written as scaler.panicked and exits the process.
 func (m *Machine) expire(generation uint64) {
+	defer logging.Recover(m.logger())
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if generation != m.generation || m.containers != 0 {
@@ -188,7 +190,7 @@ func (m *Machine) expire(generation uint64) {
 	// The machine is shared: a container of another service keeps it running.
 	foreign, err := m.commands.Output(context.Background(), "ps", "--quiet")
 	if err != nil {
-		m.logger().Error("list podman containers failed, machine kept", m.attributes(logging.EventMachineListFailed, slog.Any(logging.AttributeError, err))...)
+		m.logger().Error("list podman containers failed, machine kept", m.attributes(logging.EventMachineListFailed, logging.Error(err))...)
 		return
 	}
 	if strings.TrimSpace(foreign) != "" {
@@ -197,7 +199,7 @@ func (m *Machine) expire(generation uint64) {
 	}
 	// A shutdown never interrupts the stop: the machine would stay up for nothing.
 	if _, err := m.commands.Output(context.Background(), "machine", "stop", m.name); err != nil {
-		m.logger().Error("stop podman machine failed", m.attributes(logging.EventMachineStopFailed, slog.Any(logging.AttributeError, err))...)
+		m.logger().Error("stop podman machine failed", m.attributes(logging.EventMachineStopFailed, logging.Error(err))...)
 		return
 	}
 	m.logger().Info("podman machine stopped", m.attributes(logging.EventMachineStopped)...)

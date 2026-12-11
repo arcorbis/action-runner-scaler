@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 )
 
 // Want is the levels and attributes of an event of the catalogue.
@@ -18,15 +20,24 @@ type Want struct {
 	Optional map[string]slog.Kind
 }
 
-// errorKind is the kind of the error attribute of a failure, until the error attributes of the catalogue replace it.
-const errorKind = slog.KindAny
+// withError returns the attributes and the attributes of an error: error.type, exception.type and exception.stacktrace.
+func withError(attributes map[string]slog.Kind) map[string]slog.Kind {
+	merged := map[string]slog.Kind{"error.type": slog.KindString, "exception.type": slog.KindString, "exception.stacktrace": slog.KindString}
+	maps.Copy(merged, attributes)
+	return merged
+}
+
+// errorOptional holds the attribute that an error of a safe type adds.
+var errorOptional = map[string]slog.Kind{"exception.message": slog.KindString}
 
 // Catalogue is the event catalogue of arcorbis/homelab-infra#65, for the events the scaler writes itself.
 var Catalogue = map[string]Want{
 	"scaler.started":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class.count": slog.KindInt64}},
 	"scaler.stopped":          {Levels: []slog.Level{slog.LevelInfo}},
+	"scaler.failed":           {Levels: []slog.Level{logging.LevelFatal}, Attributes: withError(nil), Optional: errorOptional},
+	"scaler.panicked":         {Levels: []slog.Level{logging.LevelFatal}, Attributes: map[string]slog.Kind{"exception.type": slog.KindString, "exception.stacktrace": slog.KindString}},
 	"scaleset.serving":        {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.scale_set.id": slog.KindInt64, "runner.scale_set.max_runners": slog.KindInt64}},
-	"session.close.failed":    {Levels: []slog.Level{slog.LevelError}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "error": errorKind}},
+	"session.close.failed":    {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.class": slog.KindString}), Optional: errorOptional},
 	"runner.started":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
 	"runner.adopted":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
 	"runner.container.exited": {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "process.exit.code": slog.KindInt64}},
@@ -38,12 +49,12 @@ var Catalogue = map[string]Want{
 	},
 	"runner.class.paused": {Levels: []slog.Level{slog.LevelError}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString, "runner.early_exits": slog.KindInt64, "runner.pause.duration": slog.KindFloat64}},
 	"repair.step.done":    {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.repair.step": slog.KindString}},
-	"repair.step.failed":  {Levels: []slog.Level{slog.LevelError}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.repair.step": slog.KindString, "error": errorKind}},
+	"repair.step.failed":  {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.class": slog.KindString, "runner.repair.step": slog.KindString}), Optional: errorOptional},
 	"machine.started":     {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString}},
 	"machine.kept":        {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString}},
 	"machine.stopped":     {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString}},
-	"machine.list.failed": {Levels: []slog.Level{slog.LevelError}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString, "error": errorKind}},
-	"machine.stop.failed": {Levels: []slog.Level{slog.LevelError}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString, "error": errorKind}},
+	"machine.list.failed": {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
+	"machine.stop.failed": {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
 }
 
 // Check reports on t each way the record departs from its event in the catalogue: an unknown event, a level

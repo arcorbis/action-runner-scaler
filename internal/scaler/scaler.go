@@ -276,6 +276,7 @@ func (zeroes) Read(p []byte) (int, error) {
 // The event is runner.started or runner.adopted.
 // A runner started now is idle until a job starts on it; an adopted one is busy.
 // An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit.
+// A panic in the exit watcher is written as scaler.panicked and exits the process.
 func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited <-chan struct{}, release func()) {
 	entry := &tracked{started: time.Now(), busy: busy}
 	s.countedMu.Lock()
@@ -284,6 +285,7 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 	s.running.Add(1)
 	s.logger.Info(strings.ReplaceAll(event, ".", " "), s.runnerAttributes(event, name)...)
 	go func() {
+		defer logging.Recover(s.logger)
 		<-exited
 		s.running.Add(-1)
 		s.countedMu.Lock()

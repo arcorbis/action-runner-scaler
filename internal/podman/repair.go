@@ -23,7 +23,7 @@ func (r *Runtime) Repair(ctx context.Context, class runner.ClassName, image stri
 	for _, step := range steps {
 		attributes := []any{slog.String(logging.AttributeClass, string(class)), slog.String(logging.AttributeRepairStep, step.name)}
 		if _, err := r.output(ctx, step.arguments...); err != nil {
-			r.logger().Error("repair step failed", append(attributes, logging.Event(logging.EventRepairStepFailed), slog.Any(logging.AttributeError, err))...)
+			r.logger().Error("repair step failed", append(attributes, logging.Event(logging.EventRepairStepFailed), logging.Error(err))...)
 			continue
 		}
 		r.logger().Info("repair step done", append(attributes, logging.Event(logging.EventRepairStepDone))...)

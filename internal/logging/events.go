@@ -6,6 +6,8 @@ import "log/slog"
 const (
 	EventScalerStarted         = "scaler.started"
 	EventScalerStopped         = "scaler.stopped"
+	EventScalerFailed          = "scaler.failed"
+	EventScalerPanicked        = "scaler.panicked"
 	EventScaleSetServing       = "scaleset.serving"
 	EventSessionCloseFailed    = "session.close.failed"
 	EventListenerMessage       = "listener.message"
