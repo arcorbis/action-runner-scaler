@@ -117,3 +117,20 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 | `small` | 1 | 2048 MiB | 256 MiB |
 | `medium` | 3 | 5120 MiB | 1024 MiB |
 | `large` | 4 | 8192 MiB | 2048 MiB |
+
+## Logs
+
+The `run` command writes one JSON object per line to standard error, in the OpenTelemetry log data model of the [`logging` skill](https://github.com/arcorbis/claude-plugins/blob/develop/plugins/arcorbis-observability/skills/logging/SKILL.md) of `arcorbis-observability`:
+
+- `timestamp`: RFC 3339 in UTC with nanoseconds.
+- `severity_text` and `severity_number`: `DEBUG` 5, `INFO` 9, `WARN` 13, `ERROR` 17, `FATAL` 21. Lines below `INFO` are not written.
+- `body`: a fixed sentence.
+- `event_name`: the dotted name of the event, when the line has one. Every line of the `actions/scaleset` listener has `listener.message`, and its attributes start with `listener.`.
+- `resource`: `service.name` `action-runner-scaler`, `service.version`, `service.instance.id` drawn at start, `deployment.environment.name` `ci`, and `process.pid`. `OTEL_RESOURCE_ATTRIBUTES` (comma-separated `key=value` pairs, percent-encoded) overrides or adds keys, and `OTEL_SERVICE_NAME` overrides `service.name`. A malformed `OTEL_RESOURCE_ATTRIBUTES` stops `run` before any call to GitHub.
+- `attributes`: the variable data, a group as a dotted prefix. A line at `WARN` and above also carries `code.function.name`, `code.file.path` (relative to the repository root, or `module@version/...` for a library) and `code.line.number`.
+
+A field without a value is left out.
+
+```json
+{"timestamp":"2026-12-10T08:14:03.123456789Z","severity_text":"WARN","severity_number":13,"body":"repair step failed","resource":{"service.name":"action-runner-scaler","service.version":"v1.1.0","service.instance.id":"6f1c2a9e0b7d4c3a8e5f1d2c3b4a5968","deployment.environment.name":"ci","process.pid":4242},"attributes":{"command":"podman system check --repair","error":"exit status 125","code.function.name":"github.com/arcorbis/action-runner-scaler/internal/podman.(*Runtime).Repair","code.file.path":"internal/podman/repair.go","code.line.number":14}}
+```

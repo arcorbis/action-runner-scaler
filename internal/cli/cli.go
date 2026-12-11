@@ -20,6 +20,7 @@ import (
 
 	"github.com/arcorbis/action-runner-scaler/internal/credentials"
 	"github.com/arcorbis/action-runner-scaler/internal/github"
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
@@ -64,7 +65,11 @@ type Dependencies struct {
 	Provenance service.Provenance
 	// RunCommand runs a command to completion and fails on a non-zero exit.
 	RunCommand func(ctx context.Context, name string, args ...string) error
-	// Version is printed by the version command.
+	// LookupEnv reads a variable of the environment of the process, such as OTEL_RESOURCE_ATTRIBUTES.
+	LookupEnv func(name string) (string, bool)
+	// Getpid returns the process ID.
+	Getpid func() int
+	// Version is printed by the version command and names the service version in the log lines.
 	Version string
 	// Stdout receives the output of the version, install and update commands.
 	Stdout io.Writer
@@ -88,6 +93,8 @@ func DefaultDependencies() Dependencies {
 		Executable:   os.Executable,
 		EvalSymlinks: filepath.EvalSymlinks,
 		UserHomeDir:  os.UserHomeDir,
+		LookupEnv:    os.LookupEnv,
+		Getpid:       os.Getpid,
 		GOOS:         runtime.GOOS,
 		GOARCH:       runtime.GOARCH,
 		HTTPClient:   &http.Client{Timeout: 10 * time.Minute},
@@ -133,7 +140,11 @@ func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer
 		if err != nil {
 			return err
 		}
-		return run(ctx, path, deps, slog.New(slog.NewJSONHandler(stderr, nil)))
+		resource, err := logging.NewResource(logging.ResourceConfig{Version: deps.Version, LookupEnv: deps.LookupEnv, PID: deps.Getpid()})
+		if err != nil {
+			return err
+		}
+		return run(ctx, path, deps, slog.New(logging.NewHandler(stderr, resource)))
 	}
 	return fmt.Errorf("unknown command %q: %s", args[0], usage)
 }

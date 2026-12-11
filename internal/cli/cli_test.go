@@ -39,6 +39,7 @@ const (
 	secretID     = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 	fakeBwsName  = "bws-fake"
 	organization = "https://github.com/invented-org"
+	processID    = 4242
 	runnerImage  = "registry.invented/runner:1.0.0@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 )
 
@@ -218,14 +219,16 @@ type harness struct {
 	listeners map[int]*fakeListener
 	// behaviour is the Run of the listener of a scale set ID. Default: wait for the context.
 	behaviour map[int]func(ctx context.Context, scaler listener.Scaler) error
-	token     string
-	key       credentials.Key
-	fetchErr  error
-	fetchCall atomic.Int64
-	clientNew atomic.Int64
-	mu        sync.Mutex
-	deps      cli.Dependencies
-	stdout    bytes.Buffer
+	// environment holds the variables that LookupEnv reads.
+	environment map[string]string
+	token       string
+	key         credentials.Key
+	fetchErr    error
+	fetchCall   atomic.Int64
+	clientNew   atomic.Int64
+	mu          sync.Mutex
+	deps        cli.Dependencies
+	stdout      bytes.Buffer
 }
 
 func newHarness(key credentials.Key) *harness {
@@ -268,8 +271,13 @@ func newHarness(key credentials.Key) *harness {
 			return h.key, h.fetchErr
 		},
 		LoadToken: credentials.LoadToken,
-		Version:   "1.2.3",
-		Stdout:    &h.stdout,
+		LookupEnv: func(name string) (string, bool) {
+			value, ok := h.environment[name]
+			return value, ok
+		},
+		Getpid:  func() int { return processID },
+		Version: "1.2.3",
+		Stdout:  &h.stdout,
 	}
 	return h
 }
@@ -598,6 +606,87 @@ func TestAClassIssuesTheConfigurationsOfItsScaleSetAndRepairsItsStorage(t *testi
 			t.Errorf("repaired images = %q, want [%s]", got, runnerImage)
 		}
 	})
+}
+
+// logLines decodes each line of a run's log.
+func logLines(t *testing.T, logs string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, text := range strings.Split(strings.TrimSpace(logs), "\n") {
+		var line map[string]any
+		if err := json.Unmarshal([]byte(text), &line); err != nil {
+			t.Fatalf("log line %q is not JSON: %v", text, err)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// lineWithBody returns the first line whose body is body.
+func lineWithBody(t *testing.T, lines []map[string]any, body string) map[string]any {
+	t.Helper()
+	for _, line := range lines {
+		if line["body"] == body {
+			return line
+		}
+	}
+	t.Fatalf("no line with the body %q in %v", body, lines)
+	return nil
+}
+
+func TestRunWritesTheLogDataModelForItsOwnLinesAndTheListeners(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(credentials.Key{})
+		h.environment = map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "deployment.environment.name=development"}
+		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		var stderr bytes.Buffer
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &stderr) }()
+		synctest.Wait()
+		l := h.listener(11)
+		if l == nil {
+			t.Fatal("no listener for the small class")
+		}
+		l.config.Logger.Info("message received", slog.Int("lastMessageID", 5))
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		lines := logLines(t, stderr.String())
+		serving := lineWithBody(t, lines, "serving the scale set")
+		if serving["severity_text"] != "INFO" || serving["severity_number"] != float64(9) {
+			t.Errorf("severity = %v %v, want INFO 9", serving["severity_text"], serving["severity_number"])
+		}
+		resource, _ := serving["resource"].(map[string]any)
+		want := map[string]any{"service.name": "action-runner-scaler", "service.version": "1.2.3", "deployment.environment.name": "development", "process.pid": float64(processID)}
+		for key, value := range want {
+			if resource[key] != value {
+				t.Errorf("resource %s = %v, want %v", key, resource[key], value)
+			}
+		}
+		message := lineWithBody(t, lines, "message received")
+		if message["event_name"] != "listener.message" {
+			t.Errorf("listener event_name = %v, want listener.message", message["event_name"])
+		}
+		if attributes, _ := message["attributes"].(map[string]any); attributes["listener.lastMessageID"] != float64(5) {
+			t.Errorf("listener attributes = %v, want listener.lastMessageID 5", message["attributes"])
+		}
+	})
+}
+
+func TestAMalformedResourceAttributeStopsTheRunBeforeGitHub(t *testing.T) {
+	h := newHarness(credentials.Key{})
+	h.environment = map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "novalue"}
+	path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+	err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "OTEL_RESOURCE_ATTRIBUTES") {
+		t.Fatalf("Run = %v, want an error naming OTEL_RESOURCE_ATTRIBUTES", err)
+	}
+	if h.clientNew.Load() != 0 || h.fetchCall.Load() != 0 {
+		t.Fatal("the run reached Bitwarden or GitHub before it refused the variable")
+	}
 }
 
 func TestVersion(t *testing.T) {

@@ -148,7 +148,7 @@ func serveClass(ctx context.Context, class runner.Class, scaleSetID int, cfg con
 	listening, err := deps.NewListener(session, listener.Config{
 		ScaleSetID: scaleSetID,
 		MaxRunners: maximum,
-		Logger:     logger.WithGroup("listener"),
+		Logger:     logger.With("event_name", "listener.message").WithGroup("listener"),
 	})
 	if err != nil {
 		return fmt.Errorf("create the listener: %w", err)
