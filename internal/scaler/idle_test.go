@@ -1,4 +1,4 @@
-package scaler
+package scaler_test
 
 import (
 	"context"
@@ -9,26 +9,24 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/actions/scaleset"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler"
 )
 
 // started returns a message that reports the start of a job on each named runner.
-func started(assigned int, names ...string) *scaleset.RunnerScaleSetMessage {
+func started(assigned int, names ...string) scaler.Message {
 	m := message(assigned)
-	for _, name := range names {
-		m.JobStartedMessages = append(m.JobStartedMessages, &scaleset.JobStarted{RunnerName: name})
-	}
+	m.Started = names
 	return m
 }
 
 // runnerName returns the name of the nth runner started.
 func (r *rig) runnerName(t *testing.T, n int) string {
 	t.Helper()
-	runs := r.runtime.Invocations()
+	runs := r.runtime.Requests()
 	if n >= len(runs) {
 		t.Fatalf("%d runs, want a run %d", len(runs), n)
 	}
-	return argumentAfter(t, runs[n].Arguments, "--name")
+	return runs[n].Name
 }
 
 // startRunners starts n runners from one message.
@@ -43,7 +41,7 @@ func (r *rig) startRunners(t *testing.T, n int) {
 	}
 }
 
-func (r *rig) scale(t *testing.T, m *scaleset.RunnerScaleSetMessage) error {
+func (r *rig) scale(t *testing.T, m scaler.Message) error {
 	t.Helper()
 	err := r.scaler.Scale(context.Background(), m)
 	synctest.Wait()
@@ -188,24 +186,13 @@ func TestAJobStartedForAnUnknownNameIsIgnored(t *testing.T) {
 	})
 }
 
-func TestANilJobStartedEntryIsIgnored(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t, 1)
-		m := message(0)
-		m.JobStartedMessages = []*scaleset.JobStarted{nil}
-		if err := r.scale(t, m); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
-
 func TestAStopFailureIsReturnedAndRetriedOnTheNextCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 2)
 		r.startRunners(t, 1)
 		name := r.runnerName(t, 0)
 		boom := errors.New("podman rm failed")
-		r.runtime.stopErr = map[string]error{name: boom}
+		r.runtime.StopErr = map[string]error{name: boom}
 		time.Sleep(testIdleDelay + time.Second)
 
 		err := r.scale(t, message(0))
@@ -219,14 +206,14 @@ func TestAStopFailureIsReturnedAndRetriedOnTheNextCall(t *testing.T) {
 			t.Fatalf("Running = %d, want 1", got)
 		}
 
-		delete(r.runtime.stopErr, name)
-		if err := r.scale(t, nil); err != nil {
+		delete(r.runtime.StopErr, name)
+		if err := r.scale(t, scaler.Message{}); err != nil {
 			t.Fatal(err)
 		}
 		if got := r.runtime.Stopped(); !slices.Equal(got, []string{name, name}) {
 			t.Fatalf("Stop calls = %v, want the failed one retried", got)
 		}
-		if err := r.scale(t, nil); err != nil {
+		if err := r.scale(t, scaler.Message{}); err != nil {
 			t.Fatal(err)
 		}
 		if got := len(r.runtime.Stopped()); got != 2 {
@@ -256,7 +243,7 @@ func TestAStopFailureDoesNotKeepTheOtherSurplusRunnersFromStopping(t *testing.T)
 		r := newRig(t, 3)
 		r.startRunners(t, 2)
 		boom := errors.New("podman rm failed")
-		r.runtime.stopErr = map[string]error{r.runnerName(t, 0): boom, r.runnerName(t, 1): boom}
+		r.runtime.StopErr = map[string]error{r.runnerName(t, 0): boom, r.runnerName(t, 1): boom}
 		time.Sleep(testIdleDelay + time.Second)
 		err := r.scale(t, message(0))
 		if !errors.Is(err, boom) {
@@ -317,7 +304,7 @@ func (r *rig) startRunners2(t *testing.T) {
 func TestAnAdoptedRunnerIsTreatedAsBusyAndNeverStoppedAsIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 2)
-		r.runtime.leftovers = []string{leftoverA}
+		r.runtime.Leftovers = []string{leftoverA}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
 		}

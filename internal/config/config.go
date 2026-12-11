@@ -13,10 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/arcorbis/action-runner-scaler/internal/capacity"
-	"github.com/arcorbis/action-runner-scaler/internal/runnername"
-	"github.com/arcorbis/action-runner-scaler/internal/secrets"
-	"github.com/arcorbis/action-runner-scaler/internal/sizeclass"
+	"github.com/arcorbis/action-runner-scaler/internal/credentials"
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
 var (
@@ -36,11 +34,11 @@ type Config struct {
 	OrganizationURL string
 	RunnerGroup     string
 	Host            string
-	Architecture    sizeclass.Architecture
+	Architecture    runner.Architecture
 	// Image is the runner image, pinned by tag and digest.
 	Image string
 	// Classes maps a size class to the maximum number of runners at once.
-	Classes            map[sizeclass.Name]int
+	Classes            map[runner.ClassName]int
 	GitHubApp          GitHubApp
 	Bitwarden          Bitwarden
 	BootstrapTokenPath string
@@ -201,7 +199,7 @@ func (b *fileBitwarden) validate() (Bitwarden, error) {
 	if err != nil {
 		return Bitwarden{}, err
 	}
-	if err := secrets.ValidateID(secretID); err != nil {
+	if err := credentials.ValidateSecretID(secretID); err != nil {
 		return Bitwarden{}, fmt.Errorf("bitwarden.secret_id: %w", err)
 	}
 	bwsPath, err := requiredPath("bitwarden.bws_path", b.BwsPath)
@@ -288,12 +286,12 @@ func checkOrganizationURL(value string) error {
 	return nil
 }
 
-func checkArchitecture(value string) (sizeclass.Architecture, error) {
-	switch architecture := sizeclass.Architecture(value); architecture {
-	case sizeclass.ARM64, sizeclass.X64:
+func checkArchitecture(value string) (runner.Architecture, error) {
+	switch architecture := runner.Architecture(value); architecture {
+	case runner.ARM64, runner.X64:
 		return architecture, nil
 	}
-	return "", fmt.Errorf("architecture %q is neither %s nor %s", value, sizeclass.ARM64, sizeclass.X64)
+	return "", fmt.Errorf("architecture %q is neither %s nor %s", value, runner.ARM64, runner.X64)
 }
 
 func checkImage(value string) error {
@@ -308,17 +306,17 @@ func checkImage(value string) error {
 }
 
 // checkClasses validates the classes with the capacity pool, and the host with the runner name of each class.
-func checkClasses(maxima map[string]int, host string) (map[sizeclass.Name]int, error) {
-	limits := make(map[sizeclass.Name]int, len(maxima))
+func checkClasses(maxima map[string]int, host string) (map[runner.ClassName]int, error) {
+	limits := make(map[runner.ClassName]int, len(maxima))
 	for class, maximum := range maxima {
-		limits[sizeclass.Name(class)] = maximum
+		limits[runner.ClassName(class)] = maximum
 	}
-	if _, err := capacity.New(limits); err != nil {
+	if _, err := runner.NewPool(limits); err != nil {
 		return nil, fmt.Errorf("classes: %w", err)
 	}
 	for class := range limits {
 		// A zero reader gives a name of the final length; the suffix itself is not used.
-		if _, err := runnername.New(host, class, bytes.NewReader(make([]byte, 16))); err != nil {
+		if _, err := runner.NewName(host, class, bytes.NewReader(make([]byte, 16))); err != nil {
 			return nil, fmt.Errorf("host: %w", err)
 		}
 	}

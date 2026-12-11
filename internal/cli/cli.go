@@ -1,0 +1,139 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/actions/scaleset"
+	"github.com/actions/scaleset/listener"
+	"github.com/sigstore/sigstore-go/pkg/root"
+
+	"github.com/arcorbis/action-runner-scaler/internal/credentials"
+	"github.com/arcorbis/action-runner-scaler/internal/github"
+	"github.com/arcorbis/action-runner-scaler/internal/podman"
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler"
+	"github.com/arcorbis/action-runner-scaler/internal/service"
+)
+
+const systemName = "action-runner-scaler"
+
+// Podman is the container runtime, the podman command and the repair of its storage. *podman.Runtime satisfies all three.
+type Podman interface {
+	runner.Runtime
+	podman.Commands
+	scaler.Repairer
+}
+
+// Dependencies holds the constructors of everything outside the process, so that a test injects fakes.
+type Dependencies struct {
+	NewClient   func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error)
+	NewListener func(session github.Session, config listener.Config) (github.Listener, error)
+	NewPodman   func(path string, environment []string, logger *slog.Logger) (Podman, error)
+	FetchKey    func(ctx context.Context, bwsPath string, token credentials.Token, secretID string) (credentials.Key, error)
+	LoadToken   func(path string) (credentials.Token, error)
+	// Executable returns the path of the current executable.
+	Executable func() (string, error)
+	// EvalSymlinks resolves the executable path.
+	EvalSymlinks func(path string) (string, error)
+	// UserHomeDir returns the current user's home directory.
+	UserHomeDir func() (string, error)
+	// GOOS names the operating system.
+	GOOS string
+	// Getuid returns the current user's numeric ID.
+	Getuid func() int
+	// GOARCH names the processor architecture.
+	GOARCH string
+	// HTTPClient performs the requests of the update command.
+	HTTPClient *http.Client
+	// APIBase is the GitHub API root used by the update command, without a final slash.
+	APIBase string
+	// TrustedMaterial loads the Sigstore trusted material that verifies the provenance of a release.
+	TrustedMaterial func() (root.TrustedMaterial, error)
+	// Provenance replaces the Sigstore verification built from HTTPClient, APIBase and TrustedMaterial. Tests set it.
+	Provenance service.Provenance
+	// RunCommand runs a command to completion and fails on a non-zero exit.
+	RunCommand func(ctx context.Context, name string, args ...string) error
+	// Version is printed by the version command.
+	Version string
+	// Stdout receives the output of the version, install and update commands.
+	Stdout io.Writer
+}
+
+// DefaultDependencies returns the constructors that reach GitHub, Bitwarden, podman and the file system of the current user.
+func DefaultDependencies() Dependencies {
+	return Dependencies{
+		NewClient:   github.NewClient,
+		NewListener: github.NewListener,
+		NewPodman: func(path string, environment []string, logger *slog.Logger) (Podman, error) {
+			runtime, err := podman.New(path, environment)
+			if err != nil {
+				return nil, err
+			}
+			runtime.Logger = logger
+			return runtime, nil
+		},
+		FetchKey:     credentials.FetchKey,
+		LoadToken:    credentials.LoadToken,
+		Executable:   os.Executable,
+		EvalSymlinks: filepath.EvalSymlinks,
+		UserHomeDir:  os.UserHomeDir,
+		GOOS:         runtime.GOOS,
+		GOARCH:       runtime.GOARCH,
+		HTTPClient:   &http.Client{Timeout: 10 * time.Minute},
+		APIBase:      "https://api.github.com",
+		TrustedMaterial: func() (root.TrustedMaterial, error) {
+			cache, err := service.DefaultCacheDir()
+			if err != nil {
+				return nil, err
+			}
+			return service.TrustedRoot(cache)()
+		},
+		RunCommand: func(ctx context.Context, name string, args ...string) error {
+			return exec.CommandContext(ctx, name, args...).Run()
+		},
+		Getuid:  os.Getuid,
+		Version: "dev",
+	}
+}
+
+// Run executes the command line: `run --config <path>`, `install --config <path> [--force]`, `update [--version vX.Y.Z] [--no-restart]` or `version`. Logs go to stderr as JSON.
+// run returns nil once a cancel of ctx stopped every class, and the first error of a class otherwise.
+func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer) error {
+	const usage = "want run --config <path>, install --config <path> [--force], update [--version vX.Y.Z] [--no-restart], or version"
+	if len(args) == 0 {
+		return errors.New("missing command: " + usage)
+	}
+	switch args[0] {
+	case "version":
+		if len(args) > 1 {
+			return fmt.Errorf("version takes no argument, got %q", args[1])
+		}
+		_, err := fmt.Fprintln(deps.Stdout, deps.Version)
+		return err
+	case "install":
+		return installService(args[1:], deps, stderr)
+	case "update":
+		return updateService(ctx, args[1:], deps, stderr)
+	case "run":
+		path, err := parseRun(args[1:], stderr)
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return run(ctx, path, deps, slog.New(slog.NewJSONHandler(stderr, nil)))
+	}
+	return fmt.Errorf("unknown command %q: %s", args[0], usage)
+}

@@ -1,4 +1,4 @@
-package config
+package config_test
 
 import (
 	"encoding/json"
@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/arcorbis/action-runner-scaler/internal/sizeclass"
+	"github.com/arcorbis/action-runner-scaler/internal/config"
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
 const validFile = `{
@@ -73,9 +74,9 @@ func encode(t *testing.T, tree map[string]any) string {
 	return string(content)
 }
 
-func loadString(t *testing.T, content string) (Config, error) {
+func loadString(t *testing.T, content string) (config.Config, error) {
 	t.Helper()
-	return Load(write(t, content))
+	return config.Load(write(t, content))
 }
 
 func TestLoadReadsEveryField(t *testing.T) {
@@ -83,17 +84,17 @@ func TestLoadReadsEveryField(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	want := Config{
+	want := config.Config{
 		OrganizationURL:    "https://github.com/example-org",
 		RunnerGroup:        "default",
 		Host:               "lab-1",
-		Architecture:       sizeclass.ARM64,
+		Architecture:       runner.ARM64,
 		Image:              "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		Classes:            map[sizeclass.Name]int{"small": 4, "large": 1},
-		GitHubApp:          GitHubApp{ClientID: "Iv1.0123456789abcdef", InstallationID: 4242},
-		Bitwarden:          Bitwarden{SecretID: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", BwsPath: "/opt/example/bin/bws"},
+		Classes:            map[runner.ClassName]int{"small": 4, "large": 1},
+		GitHubApp:          config.GitHubApp{ClientID: "Iv1.0123456789abcdef", InstallationID: 4242},
+		Bitwarden:          config.Bitwarden{SecretID: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", BwsPath: "/opt/example/bin/bws"},
 		BootstrapTokenPath: "/etc/example/bootstrap-token",
-		Podman: Podman{
+		Podman: config.Podman{
 			Path:             "/opt/example/bin/podman",
 			Environment:      []string{"PATH=/usr/bin:/bin", "HOME=/home/runner"},
 			Machine:          "example-machine",
@@ -113,7 +114,7 @@ func TestLoadAcceptsTheX64Architecture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got.Architecture != sizeclass.X64 {
+	if got.Architecture != runner.X64 {
 		t.Fatalf("Architecture = %q, want X64", got.Architecture)
 	}
 }
@@ -363,7 +364,7 @@ func TestLoadRefusesBadFiles(t *testing.T) {
 
 func TestLoadNamesTheFileItCannotRead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent.json")
-	_, err := Load(path)
+	_, err := config.Load(path)
 	if err == nil || !strings.Contains(err.Error(), path) {
 		t.Fatalf("Load error = %v, want one naming %q", err, path)
 	}
