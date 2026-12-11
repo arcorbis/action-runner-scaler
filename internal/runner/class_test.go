@@ -75,6 +75,24 @@ func TestAllListsTheClassesFromTheSmallestToTheLargest(t *testing.T) {
 	}
 }
 
+func TestEachPodmanClassRunsOnPodman(t *testing.T) {
+	for _, class := range runner.Classes() {
+		if class.Backend != runner.BackendPodman {
+			t.Errorf("%s backend = %q, want %q", class.Name, class.Backend, runner.BackendPodman)
+		}
+	}
+}
+
+func TestTheMacOSClassRunsInAVMWithoutContainerResources(t *testing.T) {
+	class, err := runner.LookupClass("macos")
+	if err != nil {
+		t.Fatalf("LookupClass(%q): %v", "macos", err)
+	}
+	if want := (runner.Class{Name: "macos", Backend: runner.BackendMacOS}); class != want || runner.MacOS() != want {
+		t.Fatalf("LookupClass(%q) = %+v and MacOS() = %+v, want %+v", "macos", class, runner.MacOS(), want)
+	}
+}
+
 func TestAllReturnsACopy(t *testing.T) {
 	runner.Classes()[0].CPUs = 99
 	if got := runner.Classes()[0].CPUs; got != 1 {
@@ -90,6 +108,7 @@ func TestLabelsPutTheClassFirstThenTheSystem(t *testing.T) {
 	}{
 		{"small", runner.ARM64, []string{"small", "linux", "ARM64"}},
 		{"large", runner.X64, []string{"large", "linux", "X64"}},
+		{"macos", runner.ARM64, []string{"macos", "macOS", "ARM64"}},
 	}
 	for _, c := range cases {
 		class, err := runner.LookupClass(c.class)

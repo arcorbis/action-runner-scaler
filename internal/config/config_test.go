@@ -209,6 +209,7 @@ func TestLoadRefusesAnInvalidValue(t *testing.T) {
 		{"zero maximum", "classes", map[string]any{"small": 0}, "small"},
 		{"negative maximum", "classes", map[string]any{"small": -1}, "small"},
 		{"unknown class", "classes", map[string]any{"huge": 1}, "huge"},
+		{"macos among the container classes", "classes", map[string]any{"small": 1, "macos": 1}, "macos"},
 		{"no class", "classes", map[string]any{}, "classes"},
 		{"upper case host", "host", "Lab-1", "host"},
 		{"host with a dot", "host", "lab.1", "host"},

@@ -105,7 +105,7 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `host` | lowercase letters, digits and inner dashes; short enough for a runner name |
 | `architecture` | `ARM64` or `X64` |
 | `image` | `<registry>/<path>:<tag>@sha256:<64 lowercase hex>`, a tag other than `latest`; the digest comes from the release notes of `action-runners` |
-| `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1 |
+| `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1; `macos` is refused here |
 | `bitwarden.secret_id` | a UUID |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required |
@@ -117,6 +117,8 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 | `small` | 1 | 2048 MiB | 256 MiB |
 | `medium` | 3 | 5120 MiB | 1024 MiB |
 | `large` | 4 | 8192 MiB | 2048 MiB |
+
+A runner of a size class has the labels `<class>`, `linux` and the architecture. A runner of the `macos` class runs in a macOS VM and has the labels `macos`, `macOS` and the architecture.
 
 ## Logs
 
