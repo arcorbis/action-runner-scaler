@@ -1,4 +1,4 @@
-package scaler
+package scaler_test
 
 import (
 	"context"
@@ -24,11 +24,11 @@ func started(assigned int, names ...string) *scaleset.RunnerScaleSetMessage {
 // runnerName returns the name of the nth runner started.
 func (r *rig) runnerName(t *testing.T, n int) string {
 	t.Helper()
-	runs := r.runtime.Invocations()
+	runs := r.runtime.Requests()
 	if n >= len(runs) {
 		t.Fatalf("%d runs, want a run %d", len(runs), n)
 	}
-	return argumentAfter(t, runs[n].Arguments, "--name")
+	return runs[n].Name
 }
 
 // startRunners starts n runners from one message.
@@ -205,7 +205,7 @@ func TestAStopFailureIsReturnedAndRetriedOnTheNextCall(t *testing.T) {
 		r.startRunners(t, 1)
 		name := r.runnerName(t, 0)
 		boom := errors.New("podman rm failed")
-		r.runtime.stopErr = map[string]error{name: boom}
+		r.runtime.StopErr = map[string]error{name: boom}
 		time.Sleep(testIdleDelay + time.Second)
 
 		err := r.scale(t, message(0))
@@ -219,7 +219,7 @@ func TestAStopFailureIsReturnedAndRetriedOnTheNextCall(t *testing.T) {
 			t.Fatalf("Running = %d, want 1", got)
 		}
 
-		delete(r.runtime.stopErr, name)
+		delete(r.runtime.StopErr, name)
 		if err := r.scale(t, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -256,7 +256,7 @@ func TestAStopFailureDoesNotKeepTheOtherSurplusRunnersFromStopping(t *testing.T)
 		r := newRig(t, 3)
 		r.startRunners(t, 2)
 		boom := errors.New("podman rm failed")
-		r.runtime.stopErr = map[string]error{r.runnerName(t, 0): boom, r.runnerName(t, 1): boom}
+		r.runtime.StopErr = map[string]error{r.runnerName(t, 0): boom, r.runnerName(t, 1): boom}
 		time.Sleep(testIdleDelay + time.Second)
 		err := r.scale(t, message(0))
 		if !errors.Is(err, boom) {
@@ -317,7 +317,7 @@ func (r *rig) startRunners2(t *testing.T) {
 func TestAnAdoptedRunnerIsTreatedAsBusyAndNeverStoppedAsIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 2)
-		r.runtime.leftovers = []string{leftoverA}
+		r.runtime.Leftovers = []string{leftoverA}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
 		}

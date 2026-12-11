@@ -1,4 +1,4 @@
-package scaler
+package scaler_test
 
 import (
 	"bytes"
@@ -18,9 +18,10 @@ import (
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
 
-	"github.com/arcorbis/action-runner-scaler/internal/capacity"
-	"github.com/arcorbis/action-runner-scaler/internal/containerspec"
-	"github.com/arcorbis/action-runner-scaler/internal/sizeclass"
+	"github.com/arcorbis/action-runner-scaler/internal/github/githubtest"
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
+	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler"
 )
 
 const (
@@ -31,11 +32,12 @@ const (
 )
 
 type rig struct {
-	scaler  *Scaler
-	jobs    *fakeJobs
-	configs *fakeConfigs
-	runtime *fakeRuntime
-	places  *capacity.Pool
+	scaler  *scaler.Scaler
+	config  scaler.Config
+	jobs    *githubtest.Jobs
+	configs *githubtest.Configs
+	runtime *runnertest.Runtime
+	places  *runner.Pool
 	logs    *syncBuffer
 }
 
@@ -47,23 +49,23 @@ func newRig(t *testing.T, places int) *rig {
 
 func newRigWithRandom(t *testing.T, places int, random io.Reader) *rig {
 	t.Helper()
-	class, err := sizeclass.Lookup("small")
+	class, err := runner.LookupClass("small")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := capacity.New(map[sizeclass.Name]int{"small": places})
+	pool, err := runner.NewPool(map[runner.ClassName]int{"small": places})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := &rig{
-		jobs:    &fakeJobs{},
-		configs: &fakeConfigs{},
-		runtime: &fakeRuntime{},
+		jobs:    &githubtest.Jobs{},
+		configs: &githubtest.Configs{JIT: sentinel},
+		runtime: &runnertest.Runtime{},
 		places:  pool,
 		logs:    &syncBuffer{},
 	}
 	t.Cleanup(r.runtime.ExitAll)
-	r.scaler, err = New(Config{
+	r.config = scaler.Config{
 		Host:       testHost,
 		Class:      class,
 		Image:      testImage,
@@ -75,7 +77,8 @@ func newRigWithRandom(t *testing.T, places int, random io.Reader) *rig {
 		IdleDelay:  testIdleDelay,
 		Random:     random,
 		Logger:     slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	})
+	}
+	r.scaler, err = scaler.New(r.config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,61 +106,52 @@ func message(assigned int, requestIDs ...int64) *scaleset.RunnerScaleSetMessage 
 	return m
 }
 
-func argumentAfter(t *testing.T, arguments []string, flag string) string {
-	t.Helper()
-	i := slices.Index(arguments, flag)
-	if i < 0 || i+1 >= len(arguments) {
-		t.Fatalf("arguments %q hold no value after %s", arguments, flag)
-	}
-	return arguments[i+1]
-}
-
 func TestNewRejectsAMissingOrInvalidField(t *testing.T) {
-	class, err := sizeclass.Lookup("small")
+	class, err := runner.LookupClass("small")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := capacity.New(map[sizeclass.Name]int{"small": 1})
+	pool, err := runner.NewPool(map[runner.ClassName]int{"small": 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	valid := Config{
+	valid := scaler.Config{
 		Host:       testHost,
 		Class:      class,
 		Image:      testImage,
 		ScaleSetID: 1,
-		Jobs:       &fakeJobs{},
-		Configs:    &fakeConfigs{},
-		Runtime:    &fakeRuntime{},
+		Jobs:       &githubtest.Jobs{},
+		Configs:    &githubtest.Configs{JIT: sentinel},
+		Runtime:    &runnertest.Runtime{},
 		Places:     pool,
 		IdleDelay:  time.Minute,
 	}
-	if _, err := New(valid); err != nil {
+	if _, err := scaler.New(valid); err != nil {
 		t.Fatalf("New rejected a valid configuration: %v", err)
 	}
 
 	cases := []struct {
 		field  string
-		change func(*Config)
+		change func(*scaler.Config)
 	}{
-		{"Host", func(c *Config) { c.Host = "" }},
-		{"Host", func(c *Config) { c.Host = "Mac_Mini" }},
-		{"Class", func(c *Config) { c.Class = sizeclass.Class{} }},
-		{"Image", func(c *Config) { c.Image = "" }},
-		{"ScaleSetID", func(c *Config) { c.ScaleSetID = 0 }},
-		{"ScaleSetID", func(c *Config) { c.ScaleSetID = -3 }},
-		{"Jobs", func(c *Config) { c.Jobs = nil }},
-		{"Configs", func(c *Config) { c.Configs = nil }},
-		{"Runtime", func(c *Config) { c.Runtime = nil }},
-		{"Places", func(c *Config) { c.Places = nil }},
-		{"IdleDelay", func(c *Config) { c.IdleDelay = 0 }},
-		{"IdleDelay", func(c *Config) { c.IdleDelay = -time.Second }},
+		{"Host", func(c *scaler.Config) { c.Host = "" }},
+		{"Host", func(c *scaler.Config) { c.Host = "Mac_Mini" }},
+		{"Class", func(c *scaler.Config) { c.Class = runner.Class{} }},
+		{"Image", func(c *scaler.Config) { c.Image = "" }},
+		{"ScaleSetID", func(c *scaler.Config) { c.ScaleSetID = 0 }},
+		{"ScaleSetID", func(c *scaler.Config) { c.ScaleSetID = -3 }},
+		{"Jobs", func(c *scaler.Config) { c.Jobs = nil }},
+		{"Configs", func(c *scaler.Config) { c.Configs = nil }},
+		{"Runtime", func(c *scaler.Config) { c.Runtime = nil }},
+		{"Places", func(c *scaler.Config) { c.Places = nil }},
+		{"IdleDelay", func(c *scaler.Config) { c.IdleDelay = 0 }},
+		{"IdleDelay", func(c *scaler.Config) { c.IdleDelay = -time.Second }},
 	}
 	for _, c := range cases {
 		t.Run(c.field, func(t *testing.T) {
 			config := valid
 			c.change(&config)
-			s, err := New(config)
+			s, err := scaler.New(config)
 			if err == nil {
 				t.Fatalf("New accepted a configuration with a bad %s", c.field)
 			}
@@ -172,7 +166,7 @@ func TestNewRejectsAMissingOrInvalidField(t *testing.T) {
 }
 
 func TestScalerImplementsTheListenerInterface(t *testing.T) {
-	var _ listener.Scaler = (*Scaler)(nil)
+	var _ listener.Scaler = (*scaler.Scaler)(nil)
 }
 
 func TestOneAvailableJobStartsOneRunner(t *testing.T) {
@@ -186,34 +180,22 @@ func TestOneAvailableJobStartsOneRunner(t *testing.T) {
 		if calls := r.jobs.Calls(); len(calls) != 1 || !slices.Equal(calls[0], []int64{4242}) {
 			t.Fatalf("AcquireJobs calls = %v, want one with 4242", calls)
 		}
-		runs := r.runtime.Invocations()
+		runs := r.runtime.Requests()
 		if len(runs) != 1 {
 			t.Fatalf("%d runs, want 1", len(runs))
 		}
 		run := runs[0]
-		name := argumentAfter(t, run.Arguments, "--name")
+		name := run.Name
 		if !regexp.MustCompile(`^mac-mini-small-[0-9a-f]{8}$`).MatchString(name) {
-			t.Fatalf("--name = %q, want mac-mini-small-<8 hex>", name)
+			t.Fatalf("name = %q, want mac-mini-small-<8 hex>", name)
 		}
-		if got := argumentAfter(t, run.Arguments, "--label"); got != "action-runner-scaler.class=small" {
-			t.Fatalf("--label = %q", got)
-		}
-		want := []string{testImage, "/home/runner/bin/Runner.Listener", "run"}
-		if len(run.Arguments) < len(want) || !slices.Equal(run.Arguments[len(run.Arguments)-len(want):], want) {
-			t.Fatalf("arguments must end with the image followed by %s %s", want[1], want[2])
-		}
-		for _, argument := range run.Arguments {
-			if strings.Contains(argument, sentinel) {
-				t.Fatalf("the JIT configuration is in the argument %q", argument)
-			}
-		}
-		if want := "ACTIONS_RUNNER_INPUT_JITCONFIG=" + sentinel; !slices.Contains(run.Environment, want) {
-			t.Fatalf("Environment = %q, want it to hold the JIT configuration", run.Environment)
+		if run.Class.Name != "small" || run.Image != testImage || run.JITConfig != sentinel {
+			t.Fatalf("request = %v with class %s, want the small class, %s and the JIT configuration", run, run.Class.Name, testImage)
 		}
 		if got := r.configs.Names(); !slices.Equal(got, []string{name}) {
 			t.Fatalf("Configs names = %q, want [%q]", got, name)
 		}
-		if got := r.configs.scaleSetID; !slices.Equal(got, []int{7}) {
+		if got := r.configs.ScaleSetIDs(); !slices.Equal(got, []int{7}) {
 			t.Fatalf("Configs scale set IDs = %v, want [7]", got)
 		}
 		if got := r.scaler.Running(); got != 1 {
@@ -233,12 +215,12 @@ func TestTwoRunnersGetTwoNamesTheConfigsKnow(t *testing.T) {
 		}
 		synctest.Wait()
 
-		runs := r.runtime.Invocations()
+		runs := r.runtime.Requests()
 		if len(runs) != 2 {
 			t.Fatalf("%d runs, want 2", len(runs))
 		}
-		first := argumentAfter(t, runs[0].Arguments, "--name")
-		second := argumentAfter(t, runs[1].Arguments, "--name")
+		first := runs[0].Name
+		second := runs[1].Name
 		if first == second {
 			t.Fatalf("both runners are named %q", first)
 		}
@@ -261,7 +243,7 @@ func TestAFullClassPostponesARunnerUntilALaterMessage(t *testing.T) {
 			t.Fatalf("Scale with a full class: %v", err)
 		}
 		synctest.Wait()
-		if got := len(r.runtime.Invocations()); got != 2 {
+		if got := len(r.runtime.Requests()); got != 2 {
 			t.Fatalf("%d runs, want 2", got)
 		}
 		if got := r.scaler.Running(); got != 2 {
@@ -271,7 +253,7 @@ func TestAFullClassPostponesARunnerUntilALaterMessage(t *testing.T) {
 		if err := r.scaler.Scale(context.Background(), nil); err != nil {
 			t.Fatalf("Scale(nil) with a full class: %v", err)
 		}
-		if got := len(r.runtime.Invocations()); got != 2 {
+		if got := len(r.runtime.Requests()); got != 2 {
 			t.Fatalf("%d runs after a nil message with no free place, want 2", got)
 		}
 
@@ -281,7 +263,7 @@ func TestAFullClassPostponesARunnerUntilALaterMessage(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if got := len(r.runtime.Invocations()); got != 3 {
+		if got := len(r.runtime.Requests()); got != 3 {
 			t.Fatalf("%d runs after an exit and a nil message, want 3", got)
 		}
 		if got := r.scaler.Running(); got != 2 {
@@ -300,7 +282,7 @@ func TestARedeliveredMessageStartsNoExtraRunner(t *testing.T) {
 			}
 		}
 		synctest.Wait()
-		if got := len(r.runtime.Invocations()); got != 2 {
+		if got := len(r.runtime.Requests()); got != 2 {
 			t.Fatalf("%d runs after a redelivered message, want 2", got)
 		}
 		if got := r.scaler.Running(); got != 2 {
@@ -314,12 +296,12 @@ func TestARedeliveredMessageStartsNoExtraRunner(t *testing.T) {
 
 func TestAnAcquireJobsErrorIsReturnedAndStartsNothing(t *testing.T) {
 	r := newRig(t, 2)
-	r.jobs.err = errors.New("service unavailable")
+	r.jobs.Err = errors.New("service unavailable")
 	err := r.scaler.Scale(context.Background(), message(1, 5))
-	if err == nil || !errors.Is(err, r.jobs.err) {
+	if err == nil || !errors.Is(err, r.jobs.Err) {
 		t.Fatalf("Scale error = %v, want one wrapping the AcquireJobs error", err)
 	}
-	if got := len(r.runtime.Invocations()); got != 0 {
+	if got := len(r.runtime.Requests()); got != 0 {
 		t.Fatalf("%d runs after an AcquireJobs error, want 0", got)
 	}
 	if got := len(r.configs.Names()); got != 0 {
@@ -332,16 +314,16 @@ func TestAnAcquireJobsErrorIsReturnedAndStartsNothing(t *testing.T) {
 
 func TestAConfigsErrorIsReturnedAndReleasesThePlace(t *testing.T) {
 	r := newRig(t, 2)
-	r.configs.err = errors.New("configuration refused")
+	r.configs.Err = errors.New("configuration refused")
 	err := r.scaler.Scale(context.Background(), message(1, 5))
-	if err == nil || !errors.Is(err, r.configs.err) {
+	if err == nil || !errors.Is(err, r.configs.Err) {
 		t.Fatalf("Scale error = %v, want one wrapping the Configs error", err)
 	}
 	names := r.configs.Names()
 	if len(names) != 1 || !strings.Contains(err.Error(), names[0]) {
 		t.Fatalf("Scale error = %q, want one naming the runner %v", err, names)
 	}
-	if got := len(r.runtime.Invocations()); got != 0 {
+	if got := len(r.runtime.Requests()); got != 0 {
 		t.Fatalf("%d runs after a Configs error, want 0", got)
 	}
 	if got := r.free(t); got != 2 {
@@ -355,11 +337,11 @@ func TestAConfigsErrorIsReturnedAndReleasesThePlace(t *testing.T) {
 func TestAnUnusableConfigurationReleasesThePlace(t *testing.T) {
 	cases := []struct {
 		name  string
-		setup func(*fakeConfigs)
+		setup func(*githubtest.Configs)
 	}{
-		{"nil configuration", func(f *fakeConfigs) { f.nilConfig = true }},
-		{"empty configuration", func(f *fakeConfigs) {
-			f.config = &scaleset.RunnerScaleSetJitRunnerConfig{}
+		{"nil configuration", func(f *githubtest.Configs) { f.NilConfig = true }},
+		{"empty configuration", func(f *githubtest.Configs) {
+			f.Config = &scaleset.RunnerScaleSetJitRunnerConfig{}
 		}},
 	}
 	for _, c := range cases {
@@ -369,7 +351,7 @@ func TestAnUnusableConfigurationReleasesThePlace(t *testing.T) {
 			if err := r.scaler.Scale(context.Background(), message(1, 5)); err == nil {
 				t.Fatal("Scale accepted an unusable configuration")
 			}
-			if got := len(r.runtime.Invocations()); got != 0 {
+			if got := len(r.runtime.Requests()); got != 0 {
 				t.Fatalf("%d runs, want 0", got)
 			}
 			if got := r.free(t); got != 1 {
@@ -382,7 +364,7 @@ func TestAnUnusableConfigurationReleasesThePlace(t *testing.T) {
 func TestARuntimeErrorIsReturnedAndReleasesThePlace(t *testing.T) {
 	r := newRig(t, 2)
 	failure := errors.New("container refused")
-	r.runtime.fail = func(containerspec.Invocation) error { return failure }
+	r.runtime.Fail = func(runner.Request) error { return failure }
 	err := r.scaler.Scale(context.Background(), message(1, 5))
 	if !errors.Is(err, failure) {
 		t.Fatalf("Scale error = %v, want one wrapping the Runtime error", err)
@@ -403,7 +385,7 @@ func TestARuntimeErrorLeavesTheRunnersAlreadyStarted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 3)
 		var calls atomic.Int32
-		r.runtime.fail = func(containerspec.Invocation) error {
+		r.runtime.Fail = func(runner.Request) error {
 			if calls.Add(1) == 2 {
 				return errors.New("container refused")
 			}
@@ -423,18 +405,18 @@ func TestARuntimeErrorLeavesTheRunnersAlreadyStarted(t *testing.T) {
 }
 
 func TestAClassTheHostDoesNotServeIsAnError(t *testing.T) {
-	class, err := sizeclass.Lookup("large")
+	class, err := runner.LookupClass("large")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := capacity.New(map[sizeclass.Name]int{"small": 1})
+	pool, err := runner.NewPool(map[runner.ClassName]int{"small": 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime := &fakeRuntime{}
-	s, err := New(Config{
+	runtime := &runnertest.Runtime{}
+	s, err := scaler.New(scaler.Config{
 		Host: testHost, Class: class, Image: testImage, ScaleSetID: 1,
-		Jobs: &fakeJobs{}, Configs: &fakeConfigs{}, Runtime: runtime, Places: pool, IdleDelay: testIdleDelay,
+		Jobs: &githubtest.Jobs{}, Configs: &githubtest.Configs{JIT: sentinel}, Runtime: runtime, Places: pool, IdleDelay: testIdleDelay,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -443,7 +425,7 @@ func TestAClassTheHostDoesNotServeIsAnError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "large") {
 		t.Fatalf("Scale error = %v, want one naming the class", err)
 	}
-	if got := len(runtime.Invocations()); got != 0 {
+	if got := len(runtime.Requests()); got != 0 {
 		t.Fatalf("%d runs, want 0", got)
 	}
 }
@@ -491,7 +473,7 @@ func TestAMessageWithoutStatisticsKeepsTheDesiredCount(t *testing.T) {
 			}
 		}
 		synctest.Wait()
-		if got := len(r.runtime.Invocations()); got != 1 {
+		if got := len(r.runtime.Requests()); got != 1 {
 			t.Fatalf("%d runs, want 1", got)
 		}
 		if got := r.scaler.Running(); got != 1 {
@@ -504,7 +486,7 @@ func TestAMessageWithoutStatisticsKeepsTheDesiredCount(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if got := len(r.runtime.Invocations()); got != 2 {
+		if got := len(r.runtime.Requests()); got != 2 {
 			t.Fatalf("%d runs after the exit, want 2: the desired count stays 1", got)
 		}
 	})
@@ -517,7 +499,7 @@ func TestNothingStartsBeforeAnyStatistics(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := len(r.runtime.Invocations()); got != 0 {
+	if got := len(r.runtime.Requests()); got != 0 {
 		t.Fatalf("%d runs, want 0", got)
 	}
 	if calls := r.jobs.Calls(); len(calls) != 0 {
@@ -539,7 +521,7 @@ func TestLoweringTheDesiredCountStopsNothing(t *testing.T) {
 		if got := r.scaler.Running(); got != 1 {
 			t.Fatalf("Running = %d after the desired count fell to 0, want 1", got)
 		}
-		if got := len(r.runtime.Invocations()); got != 1 {
+		if got := len(r.runtime.Requests()); got != 1 {
 			t.Fatalf("%d runs, want 1", got)
 		}
 
@@ -552,7 +534,7 @@ func TestLoweringTheDesiredCountStopsNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if got := len(r.runtime.Invocations()); got != 1 {
+		if got := len(r.runtime.Requests()); got != 1 {
 			t.Fatalf("%d runs after the desired count was 0, want 1", got)
 		}
 	})
@@ -561,19 +543,20 @@ func TestLoweringTheDesiredCountStopsNothing(t *testing.T) {
 func TestTheJITConfigurationNeverReachesAnErrorOrALog(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 4)
-		// The failing runtime echoes its whole invocation, as a careless one could.
-		r.runtime.fail = func(invocation containerspec.Invocation) error {
-			if len(r.runtime.invocations) >= 1 {
-				return fmt.Errorf("run failed: %v", invocation.Arguments)
+		// The failing runtime echoes its whole request, as a careless one could.
+		var runs atomic.Int32
+		r.runtime.Fail = func(request runner.Request) error {
+			if runs.Add(1) > 1 {
+				return fmt.Errorf("run failed: %v", request)
 			}
 			return nil
 		}
 		var returned []error
 		returned = append(returned, r.scaler.Scale(context.Background(), message(2, 1, 2)))
 
-		r.configs.err = errors.New("configuration refused")
+		r.configs.Err = errors.New("configuration refused")
 		returned = append(returned, r.scaler.Scale(context.Background(), message(3, 3)))
-		r.configs.err = nil
+		r.configs.Err = nil
 
 		r.runtime.Exit(0)
 		synctest.Wait()
@@ -603,7 +586,7 @@ func TestStartAndExitAreLoggedWithNameAndClass(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		name := argumentAfter(t, r.runtime.Invocations()[0].Arguments, "--name")
+		name := r.runtime.Requests()[0].Name
 		r.runtime.Exit(0)
 		synctest.Wait()
 
@@ -656,7 +639,7 @@ func TestTheNameSuffixFromTheGivenSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		name := argumentAfter(t, r.runtime.Invocations()[0].Arguments, "--name")
+		name := r.runtime.Requests()[0].Name
 		if want := "mac-mini-small-deadbeef"; name != want {
 			t.Fatalf("--name = %q, want %q", name, want)
 		}
@@ -672,7 +655,7 @@ const (
 func TestAdoptCountsTheLeftoverContainers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 3)
-		r.runtime.leftovers = []string{leftoverA, leftoverB}
+		r.runtime.Leftovers = []string{leftoverA, leftoverB}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -690,7 +673,7 @@ func TestAdoptCountsTheLeftoverContainers(t *testing.T) {
 		if got := r.runtime.Stopped(); len(got) != 0 {
 			t.Fatalf("Stop calls = %v, want none", got)
 		}
-		if got := len(r.runtime.Invocations()); got != 0 {
+		if got := len(r.runtime.Requests()); got != 0 {
 			t.Fatalf("%d runs, want none", got)
 		}
 	})
@@ -699,13 +682,13 @@ func TestAdoptCountsTheLeftoverContainers(t *testing.T) {
 func TestTheExitOfAnAdoptedContainerReleasesItsPlace(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 3)
-		r.runtime.leftovers = []string{leftoverA, leftoverB}
+		r.runtime.Leftovers = []string{leftoverA, leftoverB}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
 
-		r.runtime.ExitAdopted(leftoverA)
+		r.runtime.ExitName(leftoverA)
 		synctest.Wait()
 		if got := r.scaler.Running(); got != 1 {
 			t.Fatalf("Running = %d after one exit, want 1", got)
@@ -713,7 +696,7 @@ func TestTheExitOfAnAdoptedContainerReleasesItsPlace(t *testing.T) {
 		if got := r.free(t); got != 2 {
 			t.Fatalf("Free = %d after one exit, want 2", got)
 		}
-		r.runtime.ExitAdopted(leftoverB)
+		r.runtime.ExitName(leftoverB)
 		synctest.Wait()
 		if got := r.scaler.Running(); got != 0 {
 			t.Fatalf("Running = %d after both exits, want 0", got)
@@ -727,7 +710,7 @@ func TestTheExitOfAnAdoptedContainerReleasesItsPlace(t *testing.T) {
 func TestAnAdoptedRunnerTakesTheShareOfAStartedOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 2)
-		r.runtime.leftovers = []string{leftoverA}
+		r.runtime.Leftovers = []string{leftoverA}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -735,7 +718,7 @@ func TestAnAdoptedRunnerTakesTheShareOfAStartedOne(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if got := len(r.runtime.Invocations()); got != 1 {
+		if got := len(r.runtime.Requests()); got != 1 {
 			t.Fatalf("%d runs, want 1: the adopted runner holds the other place", got)
 		}
 		if got := r.scaler.Running(); got != 2 {
@@ -747,7 +730,7 @@ func TestAnAdoptedRunnerTakesTheShareOfAStartedOne(t *testing.T) {
 func TestTheSurplusBeyondThePlacesIsStopped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 2)
-		r.runtime.leftovers = []string{leftoverA, leftoverB, leftoverC}
+		r.runtime.Leftovers = []string{leftoverA, leftoverB, leftoverC}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -771,9 +754,9 @@ func TestTheSurplusBeyondThePlacesIsStopped(t *testing.T) {
 func TestAStopFailureIsReturnedAfterTheRestIsAdopted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 1)
-		r.runtime.leftovers = []string{leftoverA, leftoverB, leftoverC}
+		r.runtime.Leftovers = []string{leftoverA, leftoverB, leftoverC}
 		boom := errors.New("podman rm failed")
-		r.runtime.stopErr = map[string]error{leftoverB: boom}
+		r.runtime.StopErr = map[string]error{leftoverB: boom}
 		err := r.scaler.Adopt(context.Background())
 		synctest.Wait()
 
@@ -795,7 +778,7 @@ func TestAStopFailureIsReturnedAfterTheRestIsAdopted(t *testing.T) {
 func TestAListErrorIsReturnedAndNothingIsCounted(t *testing.T) {
 	r := newRig(t, 2)
 	boom := errors.New("podman ps failed")
-	r.runtime.listErr = boom
+	r.runtime.ListErr = boom
 	err := r.scaler.Adopt(context.Background())
 	if !errors.Is(err, boom) {
 		t.Fatalf("Adopt error = %v, want one wrapping %v", err, boom)
@@ -811,9 +794,9 @@ func TestAListErrorIsReturnedAndNothingIsCounted(t *testing.T) {
 func TestAWaitErrorReleasesThePlaceAndIsReturned(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 3)
-		r.runtime.leftovers = []string{leftoverA, leftoverB}
+		r.runtime.Leftovers = []string{leftoverA, leftoverB}
 		boom := errors.New("podman wait failed")
-		r.runtime.waitErr = map[string]error{leftoverA: boom}
+		r.runtime.WaitErr = map[string]error{leftoverA: boom}
 		err := r.scaler.Adopt(context.Background())
 		synctest.Wait()
 
@@ -834,8 +817,8 @@ func TestAWaitErrorReleasesThePlaceAndIsReturned(t *testing.T) {
 
 func TestAWaitErrorOnTheOnlyNameCountsNothing(t *testing.T) {
 	r := newRig(t, 1)
-	r.runtime.leftovers = []string{leftoverA}
-	r.runtime.waitErr = map[string]error{leftoverA: errors.New("gone")}
+	r.runtime.Leftovers = []string{leftoverA}
+	r.runtime.WaitErr = map[string]error{leftoverA: errors.New("gone")}
 	if err := r.scaler.Adopt(context.Background()); err == nil {
 		t.Fatal("Adopt returned no error")
 	}
@@ -849,10 +832,15 @@ func TestAWaitErrorOnTheOnlyNameCountsNothing(t *testing.T) {
 
 func TestAnUnknownClassIsAnAdoptError(t *testing.T) {
 	r := newRig(t, 1)
-	r.scaler.config.Class.Name = "huge"
-	r.runtime.leftovers = []string{leftoverA}
-	err := r.scaler.Adopt(context.Background())
-	if err == nil {
+	config := r.config
+	config.Class.Name = "huge"
+	rebuilt, err := scaler.New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.scaler = rebuilt
+	r.runtime.Leftovers = []string{leftoverA}
+	if err := r.scaler.Adopt(context.Background()); err == nil {
 		t.Fatal("Adopt returned no error")
 	}
 	if got := r.runtime.Stopped(); len(got) != 0 {
@@ -863,7 +851,7 @@ func TestAnUnknownClassIsAnAdoptError(t *testing.T) {
 func TestASecondAdoptAdoptsNothingTwice(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 3)
-		r.runtime.leftovers = []string{leftoverA, leftoverB}
+		r.runtime.Leftovers = []string{leftoverA, leftoverB}
 		for range 2 {
 			if err := r.scaler.Adopt(context.Background()); err != nil {
 				t.Fatal(err)
@@ -888,12 +876,12 @@ func TestASecondAdoptAdoptsNothingTwice(t *testing.T) {
 func TestAnAdoptedNameIsAdoptableAgainAfterItsExit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 2)
-		r.runtime.leftovers = []string{leftoverA}
+		r.runtime.Leftovers = []string{leftoverA}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		r.runtime.ExitAdopted(leftoverA)
+		r.runtime.ExitName(leftoverA)
 		synctest.Wait()
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
@@ -912,8 +900,8 @@ func TestAStartedRunnerIsNotAdopted(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		name := argumentAfter(t, r.runtime.Invocations()[0].Arguments, "--name")
-		r.runtime.leftovers = []string{name}
+		name := r.runtime.Requests()[0].Name
+		r.runtime.Leftovers = []string{name}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -930,12 +918,12 @@ func TestAStartedRunnerIsNotAdopted(t *testing.T) {
 func TestAdoptAndStopAreLoggedWithNameAndClass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 1)
-		r.runtime.leftovers = []string{leftoverA, leftoverB}
+		r.runtime.Leftovers = []string{leftoverA, leftoverB}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		r.runtime.ExitAdopted(leftoverA)
+		r.runtime.ExitName(leftoverA)
 		synctest.Wait()
 
 		logs := r.logs.String()
