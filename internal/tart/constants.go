@@ -1,0 +1,16 @@
+package tart
+
+import "time"
+
+const (
+	// remoteCommand reads the JIT configuration from standard input, so that it never appears in an argument.
+	remoteCommand = "IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; exec ~/actions-runner/bin/Runner.Listener run"
+	// ipMargin bounds `tart ip` beyond its own wait for the boot.
+	ipMargin = 30 * time.Second
+	// removeTimeout bounds the stop and the deletion of a VM after its runner ended.
+	removeTimeout = 2 * time.Minute
+	// pollInterval is the time between two lists of the VMs while a Wait waits.
+	pollInterval = 5 * time.Second
+	// stderrBytes bounds the part of an error output that an error carries.
+	stderrBytes = 512
+)
