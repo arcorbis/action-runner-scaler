@@ -29,13 +29,13 @@ const (
 )
 
 type rig struct {
-	scaler  *scaler.Scaler
-	config  scaler.Config
-	jobs    *scalertest.Jobs
-	configs *scalertest.Configs
-	runtime *runnertest.Runtime
-	places  *runner.Pool
-	logs    *loggingtest.Recorder
+	scaler        *scaler.Scaler
+	config        scaler.Config
+	jobs          *scalertest.Jobs
+	registrations *scalertest.Registrations
+	runtime       *runnertest.Runtime
+	places        *runner.Pool
+	logs          *loggingtest.Recorder
 }
 
 // newRig returns a scaler of the small class with the given number of places.
@@ -55,24 +55,24 @@ func newRigWithRandom(t *testing.T, places int, random io.Reader) *rig {
 		t.Fatal(err)
 	}
 	r := &rig{
-		jobs:    &scalertest.Jobs{},
-		configs: &scalertest.Configs{JIT: sentinel},
-		runtime: &runnertest.Runtime{},
-		places:  pool,
-		logs:    loggingtest.New(),
+		jobs:          &scalertest.Jobs{},
+		registrations: &scalertest.Registrations{JIT: sentinel},
+		runtime:       &runnertest.Runtime{},
+		places:        pool,
+		logs:          loggingtest.New(),
 	}
 	t.Cleanup(r.runtime.ExitAll)
 	r.config = scaler.Config{
-		Host:      testHost,
-		Class:     class,
-		Image:     testImage,
-		Jobs:      r.jobs,
-		Configs:   r.configs,
-		Runtime:   r.runtime,
-		Places:    pool,
-		IdleDelay: testIdleDelay,
-		Random:    random,
-		Logger:    r.logs.Logger(),
+		Host:          testHost,
+		Class:         class,
+		Image:         testImage,
+		Jobs:          r.jobs,
+		Registrations: r.registrations,
+		Runtime:       r.runtime,
+		Places:        pool,
+		IdleDelay:     testIdleDelay,
+		Random:        random,
+		Logger:        r.logs.Logger(),
 	}
 	r.scaler, err = scaler.New(r.config)
 	if err != nil {
@@ -105,14 +105,14 @@ func TestNewRejectsAMissingOrInvalidField(t *testing.T) {
 		t.Fatal(err)
 	}
 	valid := scaler.Config{
-		Host:      testHost,
-		Class:     class,
-		Image:     testImage,
-		Jobs:      &scalertest.Jobs{},
-		Configs:   &scalertest.Configs{JIT: sentinel},
-		Runtime:   &runnertest.Runtime{},
-		Places:    pool,
-		IdleDelay: time.Minute,
+		Host:          testHost,
+		Class:         class,
+		Image:         testImage,
+		Jobs:          &scalertest.Jobs{},
+		Registrations: &scalertest.Registrations{JIT: sentinel},
+		Runtime:       &runnertest.Runtime{},
+		Places:        pool,
+		IdleDelay:     time.Minute,
 	}
 	if _, err := scaler.New(valid); err != nil {
 		t.Fatalf("New rejected a valid configuration: %v", err)
@@ -127,7 +127,7 @@ func TestNewRejectsAMissingOrInvalidField(t *testing.T) {
 		{"Class", func(c *scaler.Config) { c.Class = runner.Class{} }},
 		{"Image", func(c *scaler.Config) { c.Image = "" }},
 		{"Jobs", func(c *scaler.Config) { c.Jobs = nil }},
-		{"Configs", func(c *scaler.Config) { c.Configs = nil }},
+		{"Registrations", func(c *scaler.Config) { c.Registrations = nil }},
 		{"Runtime", func(c *scaler.Config) { c.Runtime = nil }},
 		{"Places", func(c *scaler.Config) { c.Places = nil }},
 		{"IdleDelay", func(c *scaler.Config) { c.IdleDelay = 0 }},
@@ -174,8 +174,8 @@ func TestOneAvailableJobStartsOneRunner(t *testing.T) {
 		if run.Class.Name != "small" || run.Image != testImage || run.JITConfig != sentinel {
 			t.Fatalf("request = %v with class %s, want the small class, %s and the JIT configuration", run, run.Class.Name, testImage)
 		}
-		if got := r.configs.Names(); !slices.Equal(got, []string{name}) {
-			t.Fatalf("Configs names = %q, want [%q]", got, name)
+		if got := r.registrations.Names(); !slices.Equal(got, []string{name}) {
+			t.Fatalf("Registrations names = %q, want [%q]", got, name)
 		}
 		if got := r.scaler.Running(); got != 1 {
 			t.Fatalf("Running = %d, want 1", got)
@@ -186,7 +186,7 @@ func TestOneAvailableJobStartsOneRunner(t *testing.T) {
 	})
 }
 
-func TestTwoRunnersGetTwoNamesTheConfigsKnow(t *testing.T) {
+func TestTwoRunnersGetTwoNamesTheRegistrationsKnow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 3)
 		if err := r.scaler.Scale(context.Background(), message(2, 1, 2)); err != nil {
@@ -203,8 +203,8 @@ func TestTwoRunnersGetTwoNamesTheConfigsKnow(t *testing.T) {
 		if first == second {
 			t.Fatalf("both runners are named %q", first)
 		}
-		if got := r.configs.Names(); !slices.Equal(got, []string{first, second}) {
-			t.Fatalf("Configs names = %q, want [%q %q]", got, first, second)
+		if got := r.registrations.Names(); !slices.Equal(got, []string{first, second}) {
+			t.Fatalf("Registrations names = %q, want [%q %q]", got, first, second)
 		}
 		if got := r.scaler.Running(); got != 2 {
 			t.Fatalf("Running = %d, want 2", got)
@@ -283,7 +283,7 @@ func TestAnAcquireJobsErrorIsReturnedAndStartsNothing(t *testing.T) {
 	if got := len(r.runtime.Requests()); got != 0 {
 		t.Fatalf("%d runs after an AcquireJobs error, want 0", got)
 	}
-	if got := len(r.configs.Names()); got != 0 {
+	if got := len(r.registrations.Names()); got != 0 {
 		t.Fatalf("%d configurations asked after an AcquireJobs error, want 0", got)
 	}
 	if got := r.free(t); got != 2 {
@@ -291,19 +291,19 @@ func TestAnAcquireJobsErrorIsReturnedAndStartsNothing(t *testing.T) {
 	}
 }
 
-func TestAConfigsErrorIsReturnedAndReleasesThePlace(t *testing.T) {
+func TestARegistrationsErrorIsReturnedAndReleasesThePlace(t *testing.T) {
 	r := newRig(t, 2)
-	r.configs.Err = errors.New("configuration refused")
+	r.registrations.Err = errors.New("configuration refused")
 	err := r.scaler.Scale(context.Background(), message(1, 5))
-	if err == nil || !errors.Is(err, r.configs.Err) {
-		t.Fatalf("Scale error = %v, want one wrapping the Configs error", err)
+	if err == nil || !errors.Is(err, r.registrations.Err) {
+		t.Fatalf("Scale error = %v, want one wrapping the Registrations error", err)
 	}
-	names := r.configs.Names()
+	names := r.registrations.Names()
 	if len(names) != 1 || !strings.Contains(err.Error(), names[0]) {
 		t.Fatalf("Scale error = %q, want one naming the runner %v", err, names)
 	}
 	if got := len(r.runtime.Requests()); got != 0 {
-		t.Fatalf("%d runs after a Configs error, want 0", got)
+		t.Fatalf("%d runs after a Registrations error, want 0", got)
 	}
 	if got := r.free(t); got != 2 {
 		t.Fatalf("Free = %d, want 2", got)
@@ -315,7 +315,7 @@ func TestAConfigsErrorIsReturnedAndReleasesThePlace(t *testing.T) {
 
 func TestAnEmptyConfigurationReleasesThePlace(t *testing.T) {
 	r := newRig(t, 1)
-	r.configs.JIT = ""
+	r.registrations.JIT = ""
 	if err := r.scaler.Scale(context.Background(), message(1, 5)); err == nil {
 		t.Fatal("Scale accepted an empty configuration")
 	}
@@ -335,7 +335,7 @@ func TestARuntimeErrorIsReturnedAndReleasesThePlace(t *testing.T) {
 	if !errors.Is(err, failure) {
 		t.Fatalf("Scale error = %v, want one wrapping the Runtime error", err)
 	}
-	names := r.configs.Names()
+	names := r.registrations.Names()
 	if len(names) != 1 || !strings.Contains(err.Error(), names[0]) {
 		t.Fatalf("Scale error = %q, want one naming the runner %v", err, names)
 	}
@@ -382,7 +382,7 @@ func TestAClassTheHostDoesNotServeIsAnError(t *testing.T) {
 	runtime := &runnertest.Runtime{}
 	s, err := scaler.New(scaler.Config{
 		Host: testHost, Class: class, Image: testImage,
-		Jobs: &scalertest.Jobs{}, Configs: &scalertest.Configs{JIT: sentinel}, Runtime: runtime, Places: pool, IdleDelay: testIdleDelay,
+		Jobs: &scalertest.Jobs{}, Registrations: &scalertest.Registrations{JIT: sentinel}, Runtime: runtime, Places: pool, IdleDelay: testIdleDelay,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -517,9 +517,9 @@ func TestTheJITConfigurationNeverReachesAnErrorOrALog(t *testing.T) {
 		var returned []error
 		returned = append(returned, r.scaler.Scale(context.Background(), message(2, 1, 2)))
 
-		r.configs.Err = errors.New("configuration refused")
+		r.registrations.Err = errors.New("configuration refused")
 		returned = append(returned, r.scaler.Scale(context.Background(), message(3, 3)))
-		r.configs.Err = nil
+		r.registrations.Err = nil
 
 		r.runtime.Exit(0)
 		synctest.Wait()
@@ -980,4 +980,125 @@ func TestAPanicInTheExitWatcherWritesScalerPanickedAndExitsWithTwo(t *testing.T)
 	if len(panicked) != 1 || !strings.Contains(panicked[0], `scaler_test.(*armedClock).Now()`) || !strings.Contains(panicked[0], `(*Scaler).track.func1()`) {
 		t.Fatalf("scaler.panicked lines = %q, want one naming the clock and the exit watcher", panicked)
 	}
+}
+
+// exitedBeforeAJob starts one runner, ends it before any job and returns its name.
+func (r *rig) exitedBeforeAJob(t *testing.T) string {
+	t.Helper()
+	r.startRunners(t, 1)
+	name := r.runnerName(t, 0)
+	r.runtime.Exit(0)
+	synctest.Wait()
+	return name
+}
+
+func TestARunnerThatExitsBeforeAJobIsRemovedFromGitHub(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		name := r.exitedBeforeAJob(t)
+		if got := r.registrations.Removed(); !slices.Equal(got, []string{name}) {
+			t.Fatalf("Remove calls = %q, want [%q]", got, name)
+		}
+		r.logs.CheckAll(t, name, testHost)
+		checkAttributes(t, onlyEvent(t, r.logs, "runner.removed"), map[string]any{"runner.id": name[len(name)-8:], "runner.class": "small"})
+	})
+}
+
+func TestAnIdleStoppedRunnerIsRemovedOnceItExits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.startRunners(t, 1)
+		name := r.runnerName(t, 0)
+		time.Sleep(testIdleDelay + time.Second)
+		if err := r.scale(t, message(0)); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.registrations.Removed(); len(got) != 0 {
+			t.Fatalf("Remove calls = %q before the exit, want none", got)
+		}
+		r.runtime.Exit(0)
+		synctest.Wait()
+		if got := r.registrations.Removed(); !slices.Equal(got, []string{name}) {
+			t.Fatalf("Remove calls = %q, want [%q]", got, name)
+		}
+	})
+}
+
+func TestARunnerThatTookAJobIsNotRemoved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.startRunners(t, 1)
+		if err := r.scale(t, started(1, r.runnerName(t, 0))); err != nil {
+			t.Fatal(err)
+		}
+		r.runtime.Exit(0)
+		synctest.Wait()
+		if got := r.registrations.Removed(); len(got) != 0 {
+			t.Fatalf("Remove calls = %q, want none for a runner that took a job", got)
+		}
+	})
+}
+
+func TestAnAdoptedRunnerIsNotRemoved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.runtime.Leftovers = []string{leftoverA}
+		if err := r.scaler.Adopt(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		r.runtime.ExitName(leftoverA)
+		synctest.Wait()
+		if got := r.registrations.Removed(); len(got) != 0 {
+			t.Fatalf("Remove calls = %q, want none for an adopted runner", got)
+		}
+	})
+}
+
+func TestARunnerEndedByAShutdownIsNotRemoved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		if err := r.scaler.Scale(ctx, message(1)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		cancel()
+		r.runtime.Exit(0)
+		synctest.Wait()
+		if got := r.registrations.Removed(); len(got) != 0 {
+			t.Fatalf("Remove calls = %q, want none after the shutdown", got)
+		}
+	})
+}
+
+func TestARunnerGitHubNoLongerHoldsIsNotLoggedAsRemoved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.registrations.Unregistered = true
+		r.exitedBeforeAJob(t)
+		if got := len(r.logs.Events("runner.removed")) + len(r.logs.Events("runner.remove.failed")); got != 0 {
+			t.Fatalf("%d removal records for a runner GitHub no longer holds, want none:\n%s", got, r.logs)
+		}
+	})
+}
+
+func TestARemovalFailureIsLoggedAndTheClassKeepsServing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.registrations.RemoveErr = errors.New("removal refused")
+		name := r.exitedBeforeAJob(t)
+		r.logs.CheckAll(t, name, testHost)
+		failed := onlyEvent(t, r.logs, "runner.remove.failed")
+		checkAttributes(t, failed, map[string]any{"runner.id": name[len(name)-8:], "runner.class": "small"})
+		if got := r.logs.Events("runner.removed"); len(got) != 0 {
+			t.Fatalf("a failed removal was logged as done:\n%s", r.logs)
+		}
+		if err := r.scale(t, message(1)); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.scaler.Running(); got != 1 {
+			t.Fatalf("Running = %d after a failed removal, want 1", got)
+		}
+	})
 }

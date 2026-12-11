@@ -211,21 +211,21 @@ func serveClass(ctx context.Context, b backend, scaleSetID int, cfg config.Confi
 	if err != nil {
 		return fmt.Errorf("create the listener: %w", err)
 	}
-	configs, err := github.NewJITConfigs(client, scaleSetID)
+	registrations, err := github.NewRegistrations(client, scaleSetID)
 	if err != nil {
 		return err
 	}
 	scale, err := scaler.New(scaler.Config{
-		Host:      cfg.Host,
-		Class:     class,
-		Image:     b.image,
-		Jobs:      session,
-		Configs:   configs,
-		Runtime:   b.runtime,
-		Repairer:  b.repairer,
-		Places:    pool,
-		IdleDelay: cfg.RunnerIdleDelay,
-		Logger:    logger,
+		Host:          cfg.Host,
+		Class:         class,
+		Image:         b.image,
+		Jobs:          session,
+		Registrations: registrations,
+		Runtime:       b.runtime,
+		Repairer:      b.repairer,
+		Places:        pool,
+		IdleDelay:     cfg.RunnerIdleDelay,
+		Logger:        logger,
 	})
 	if err != nil {
 		return err

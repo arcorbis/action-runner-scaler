@@ -184,7 +184,7 @@ func (s *fakeSession) Close(ctx context.Context) error {
 }
 
 type fakeClient struct {
-	githubtest.Configs
+	githubtest.Runners
 	mu       sync.Mutex
 	config   scaleset.ClientWithGitHubAppConfig
 	sessions map[int]*fakeSession
@@ -238,7 +238,7 @@ func (c *fakeClient) labelsOf() map[string][]string {
 }
 
 func newFakeClient() *fakeClient {
-	return &fakeClient{Configs: githubtest.Configs{JIT: jitSentinel}, sessions: map[int]*fakeSession{}, sessionError: map[int]error{}}
+	return &fakeClient{Runners: githubtest.Runners{JIT: jitSentinel}, sessions: map[int]*fakeSession{}, sessionError: map[int]error{}}
 }
 
 type fakeListener struct {

@@ -14,11 +14,15 @@ type Session interface {
 	Close(ctx context.Context) error
 }
 
-// Client manages scale sets, issues JIT configurations and opens message sessions.
+// Client manages scale sets, registers and removes runners, and opens message sessions.
 type Client interface {
 	ScaleSetClient
 	// GenerateJitRunnerConfig issues the just-in-time configuration of one runner.
 	GenerateJitRunnerConfig(ctx context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, scaleSetID int) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
+	// GetRunnerByName finds a runner by its name.
+	GetRunnerByName(ctx context.Context, name string) (*scaleset.RunnerReference, error)
+	// RemoveRunner removes a runner by its ID.
+	RemoveRunner(ctx context.Context, runnerID int64) error
 	// MessageSessionClient opens the message session of a scale set for the owner.
 	MessageSessionClient(ctx context.Context, scaleSetID int, owner string) (Session, error)
 }

@@ -2,8 +2,6 @@ package github
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
@@ -49,40 +47,4 @@ func Translate(message *scaleset.RunnerScaleSetMessage) scaler.Message {
 		translated.Assigned = &assigned
 	}
 	return translated
-}
-
-// JITGenerator issues the just-in-time configuration of one runner. Client satisfies it.
-type JITGenerator interface {
-	GenerateJitRunnerConfig(ctx context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, scaleSetID int) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
-}
-
-// JITConfigs issues the just-in-time configurations of the runners of one scale set.
-type JITConfigs struct {
-	generator  JITGenerator
-	scaleSetID int
-}
-
-var _ scaler.Configs = (*JITConfigs)(nil)
-
-// NewJITConfigs returns the configurations of the scale set, or an error when the generator is missing or the scale set ID is below 1.
-func NewJITConfigs(generator JITGenerator, scaleSetID int) (*JITConfigs, error) {
-	if generator == nil {
-		return nil, errors.New("the JIT configuration generator is missing")
-	}
-	if scaleSetID < 1 {
-		return nil, fmt.Errorf("scale set ID is %d, want at least 1", scaleSetID)
-	}
-	return &JITConfigs{generator: generator, scaleSetID: scaleSetID}, nil
-}
-
-// JITConfig returns the encoded configuration of the runner name, or an empty string when the service issued none.
-func (c *JITConfigs) JITConfig(ctx context.Context, name string) (string, error) {
-	config, err := c.generator.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name}, c.scaleSetID)
-	if err != nil {
-		return "", err
-	}
-	if config == nil {
-		return "", nil
-	}
-	return config.EncodedJITConfig, nil
 }
