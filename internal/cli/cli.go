@@ -114,8 +114,24 @@ func DefaultDependencies() Dependencies {
 	}
 }
 
+// ErrReported marks an error that run already wrote as a scaler.failed line: it is written nowhere else.
+var ErrReported = errors.New("reported in the log")
+
+// Main runs the command line and returns the exit code of the process: 0, or 1 after an error.
+// The error of run is a scaler.failed line of the log; the error of any other command is one line of plain text.
+func Main(ctx context.Context, args []string, deps Dependencies, stderr io.Writer) int {
+	err := Run(ctx, args, deps, stderr)
+	if err == nil {
+		return 0
+	}
+	if !errors.Is(err, ErrReported) {
+		fmt.Fprintln(stderr, systemName+":", err)
+	}
+	return 1
+}
+
 // Run executes the command line: `run --config <path>`, `install --config <path> [--force]`, `update [--version vX.Y.Z] [--no-restart]` or `version`. Logs go to stderr as JSON.
-// run returns nil once a cancel of ctx stopped every class, and the first error of a class otherwise.
+// run returns nil once a cancel of ctx stopped every class, and otherwise the first error of a class, wrapped in ErrReported once logged.
 func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer) error {
 	const usage = "want run --config <path>, install --config <path> [--force], update [--version vX.Y.Z] [--no-restart], or version"
 	if len(args) == 0 {
@@ -144,7 +160,12 @@ func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer
 		if err != nil {
 			return err
 		}
-		return run(ctx, path, deps, slog.New(logging.NewHandler(stderr, resource)))
+		logger := slog.New(logging.NewHandler(stderr, resource))
+		if err := run(ctx, path, deps, logger); err != nil {
+			logger.Log(context.WithoutCancel(ctx), logging.LevelFatal, "scaler failed", logging.Event(logging.EventScalerFailed), logging.Error(err))
+			return fmt.Errorf("%w: %w", ErrReported, err)
+		}
+		return nil
 	}
 	return fmt.Errorf("unknown command %q: %s", args[0], usage)
 }

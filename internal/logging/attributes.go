@@ -7,22 +7,24 @@ import (
 
 // The attribute names of the catalogue of arcorbis/homelab-infra#65.
 const (
-	AttributeClassCount         = "runner.class.count"
-	AttributeClass              = "runner.class"
-	AttributeScaleSetID         = "runner.scale_set.id"
-	AttributeScaleSetMaxRunners = "runner.scale_set.max_runners"
-	AttributeRunnerID           = "runner.id"
-	AttributeExitCode           = "process.exit.code"
-	AttributeDuration           = "runner.duration"
-	AttributeBusy               = "runner.busy"
-	AttributeStopReason         = "runner.stop.reason"
-	AttributeIdleDuration       = "runner.idle.duration"
-	AttributeEarlyExits         = "runner.early_exits"
-	AttributePauseDuration      = "runner.pause.duration"
-	AttributeRepairStep         = "runner.repair.step"
-	AttributeMachineName        = "runner.machine.name"
-	// AttributeError holds the error of a failure until the error attributes of the catalogue replace it.
-	AttributeError = "error"
+	AttributeClassCount          = "runner.class.count"
+	AttributeClass               = "runner.class"
+	AttributeScaleSetID          = "runner.scale_set.id"
+	AttributeScaleSetMaxRunners  = "runner.scale_set.max_runners"
+	AttributeRunnerID            = "runner.id"
+	AttributeExitCode            = "process.exit.code"
+	AttributeDuration            = "runner.duration"
+	AttributeBusy                = "runner.busy"
+	AttributeStopReason          = "runner.stop.reason"
+	AttributeIdleDuration        = "runner.idle.duration"
+	AttributeEarlyExits          = "runner.early_exits"
+	AttributePauseDuration       = "runner.pause.duration"
+	AttributeRepairStep          = "runner.repair.step"
+	AttributeMachineName         = "runner.machine.name"
+	AttributeErrorType           = "error.type"
+	AttributeExceptionType       = "exception.type"
+	AttributeExceptionMessage    = "exception.message"
+	AttributeExceptionStacktrace = "exception.stacktrace"
 )
 
 // The values of runner.stop.reason.

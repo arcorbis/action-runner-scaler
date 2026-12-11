@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -20,9 +19,7 @@ func main() {
 	deps := cli.DefaultDependencies()
 	deps.Version = version
 	deps.Stdout = os.Stdout
-	if err := cli.Run(ctx, os.Args[1:], deps, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, "action-runner-scaler:", err)
-		stop()
-		os.Exit(1)
-	}
+	code := cli.Main(ctx, os.Args[1:], deps, os.Stderr)
+	stop()
+	os.Exit(code)
 }

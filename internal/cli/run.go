@@ -37,6 +37,7 @@ func parseRun(args []string, stderr io.Writer) (string, error) {
 }
 
 func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logger) error {
+	defer logging.Recover(logger)
 	cfg, err := config.Load(path)
 	if err != nil {
 		return err
@@ -75,7 +76,7 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	if err != nil {
 		return err
 	}
-	err = serve(ctx, classes, func(ctx context.Context, class runner.Class) error {
+	err = serve(ctx, logger, classes, func(ctx context.Context, class runner.Class) error {
 		return serveClass(ctx, class, ids[class.Name], cfg, deps, client, pool, runtime, repairer, logger)
 	})
 	if err != nil {
@@ -116,7 +117,8 @@ func servedClasses(cfg config.Config) []runner.Class {
 
 // serve runs one goroutine per class, cancels the others on the first error, waits for all and returns that error.
 // A cancellation error after the cancel is the stop, not a failure.
-func serve(ctx context.Context, classes []runner.Class, serveOne func(context.Context, runner.Class) error) error {
+// A panic in a class is written as scaler.panicked and exits the process.
+func serve(ctx context.Context, logger *slog.Logger, classes []runner.Class, serveOne func(context.Context, runner.Class) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
@@ -126,6 +128,7 @@ func serve(ctx context.Context, classes []runner.Class, serveOne func(context.Co
 	)
 	for _, class := range classes {
 		wg.Go(func() {
+			defer logging.Recover(logger)
 			err := serveOne(ctx, class)
 			if err == nil || (errors.Is(err, context.Canceled) && ctx.Err() != nil) {
 				return
@@ -149,7 +152,7 @@ func serveClass(ctx context.Context, class runner.Class, scaleSetID int, cfg con
 	defer func() {
 		if err := session.Close(context.WithoutCancel(ctx)); err != nil {
 			logger.Error("close the message session failed", logging.Event(logging.EventSessionCloseFailed),
-				slog.String(logging.AttributeClass, string(class.Name)), slog.Any(logging.AttributeError, err))
+				slog.String(logging.AttributeClass, string(class.Name)), logging.Error(err))
 		}
 	}()
 	maximum := cfg.Classes[class.Name]

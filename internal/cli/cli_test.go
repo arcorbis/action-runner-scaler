@@ -25,6 +25,7 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/credentials"
 	"github.com/arcorbis/action-runner-scaler/internal/github"
 	"github.com/arcorbis/action-runner-scaler/internal/github/githubtest"
+	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
@@ -779,8 +780,11 @@ func TestASessionCloseFailureIsLoggedWithTheClass(t *testing.T) {
 			t.Fatalf("%d session.close.failed lines, want 1: %s", len(failed), stderr.String())
 		}
 		attributes := attributesOf(failed[0])
-		if failed[0]["severity_text"] != "ERROR" || attributes["runner.class"] != "small" || attributes["error"] != "invented close failure" {
-			t.Errorf("session.close.failed = %v, want ERROR with the class and the error", failed[0])
+		if failed[0]["severity_text"] != "ERROR" || attributes["runner.class"] != "small" || attributes["error.type"] != "*errors.errorString" {
+			t.Errorf("session.close.failed = %v, want ERROR with the class and the error type", failed[0])
+		}
+		if strings.Contains(stderr.String(), "invented close failure") {
+			t.Errorf("the log holds the error message: %s", stderr.String())
 		}
 	})
 }
@@ -796,6 +800,83 @@ func TestAMalformedResourceAttributeStopsTheRunBeforeGitHub(t *testing.T) {
 	if h.clientNew.Load() != 0 || h.fetchCall.Load() != 0 {
 		t.Fatal("the run reached Bitwarden or GitHub before it refused the variable")
 	}
+}
+
+func TestAFailedRunWritesOneFatalLineAndNothingAfterIt(t *testing.T) {
+	h := newHarness(credentials.Key{})
+	missing := filepath.Join(t.TempDir(), "absent.json")
+	var stderr bytes.Buffer
+	if code := cli.Main(context.Background(), []string{"run", "--config", missing}, h.deps, &stderr); code != 1 {
+		t.Fatalf("exit code %d, want 1", code)
+	}
+	lines := logLines(t, stderr.String())
+	if len(lines) != 1 {
+		t.Fatalf("%d lines on stderr, want 1: %s", len(lines), stderr.String())
+	}
+	attributes := attributesOf(lines[0])
+	if lines[0]["severity_text"] != "FATAL" || lines[0]["event_name"] != "scaler.failed" {
+		t.Errorf("line = %v, want FATAL scaler.failed", lines[0])
+	}
+	if attributes["code.function.name"] == nil || attributes["error.type"] == nil || attributes["exception.stacktrace"] == nil {
+		t.Errorf("attributes = %v, want the code location and the error", attributes)
+	}
+	if strings.Contains(stderr.String(), missing) {
+		t.Errorf("the line holds the path of the configuration: %s", stderr.String())
+	}
+}
+
+func TestAFailedCommandOtherThanRunPrintsItsErrorInPlainText(t *testing.T) {
+	h := newHarness(credentials.Key{})
+	var stderr bytes.Buffer
+	if code := cli.Main(context.Background(), []string{"version", "extra"}, h.deps, &stderr); code != 1 {
+		t.Fatalf("exit code %d, want 1", code)
+	}
+	if got := stderr.String(); !strings.HasPrefix(got, "action-runner-scaler: ") || !strings.Contains(got, `"extra"`) || json.Valid([]byte(got)) {
+		t.Errorf("stderr = %q, want the error in plain text", got)
+	}
+}
+
+func TestMainReturnsZeroAfterASuccess(t *testing.T) {
+	h := newHarness(credentials.Key{})
+	var stderr bytes.Buffer
+	if code := cli.Main(context.Background(), []string{"version"}, h.deps, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit code %d and stderr %q, want 0 and nothing", code, stderr.String())
+	}
+}
+
+// checkPanicked checks that a child wrote one scaler.panicked line naming the function, and exited with 2.
+func checkPanicked(t *testing.T, exit loggingtest.Exit, function string) {
+	t.Helper()
+	if exit.Code != 2 {
+		t.Fatalf("exit code %d, want 2: %s", exit.Code, exit.Stderr)
+	}
+	panicked := linesWithEvent(logLines(t, exit.Stderr), "scaler.panicked")
+	if len(panicked) != 1 || panicked[0]["severity_text"] != "FATAL" {
+		t.Fatalf("scaler.panicked lines = %v, want one FATAL line", panicked)
+	}
+	if trace, _ := attributesOf(panicked[0])["exception.stacktrace"].(string); !strings.Contains(trace, function) {
+		t.Errorf("the trace lacks %s: %s", function, trace)
+	}
+}
+
+func TestAPanicInAClassWritesScalerPanickedAndExitsWithTwo(t *testing.T) {
+	if loggingtest.IsChild(t) {
+		h := newHarness(credentials.Key{})
+		h.behaviour[11] = func(context.Context, listener.Scaler) error { panic("invented class panic") }
+		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		os.Exit(cli.Main(context.Background(), []string{"run", "--config", path}, h.deps, os.Stderr))
+	}
+	checkPanicked(t, loggingtest.RunChild(t), "cli_test.TestAPanicInAClassWritesScalerPanickedAndExitsWithTwo.func1()")
+}
+
+func TestAPanicInTheRunWritesScalerPanickedAndExitsWithTwo(t *testing.T) {
+	if loggingtest.IsChild(t) {
+		h := newHarness(credentials.Key{})
+		h.deps.LoadToken = func(string) (credentials.Token, error) { panic("invented run panic") }
+		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		os.Exit(cli.Main(context.Background(), []string{"run", "--config", path}, h.deps, os.Stderr))
+	}
+	checkPanicked(t, loggingtest.RunChild(t), "cli_test.TestAPanicInTheRunWritesScalerPanickedAndExitsWithTwo.func1()")
 }
 
 func TestVersion(t *testing.T) {

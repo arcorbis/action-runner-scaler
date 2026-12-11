@@ -936,3 +936,48 @@ func TestAdoptAndStopAreLoggedByIDAndClass(t *testing.T) {
 		checkAttributes(t, onlyEvent(t, r.logs, "runner.exited"), map[string]any{"runner.id": "aaaaaaaa", "runner.busy": true})
 	})
 }
+
+// armedClock reads the system clock until it is armed, then panics.
+type armedClock struct{ armed atomic.Bool }
+
+func (c *armedClock) Now() time.Time {
+	if c.armed.Load() {
+		panic("invented clock panic")
+	}
+	return time.Now()
+}
+
+func TestAPanicInTheExitWatcherWritesScalerPanickedAndExitsWithTwo(t *testing.T) {
+	if loggingtest.IsChild(t) {
+		r := newRig(t, 1)
+		clock := &armedClock{}
+		config := r.config
+		config.Now = clock.Now
+		config.Logger = loggingtest.StderrLogger(t)
+		scale, err := scaler.New(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := scale.Scale(context.Background(), message(1)); err != nil {
+			t.Fatal(err)
+		}
+		clock.armed.Store(true)
+		// The runner exits before it takes a job: the exit watcher reads the clock.
+		r.runtime.Exit(0)
+		time.Sleep(10 * time.Second)
+		return
+	}
+	exit := loggingtest.RunChild(t)
+	if exit.Code != 2 {
+		t.Fatalf("exit code %d, want 2: %s", exit.Code, exit.Stderr)
+	}
+	var panicked []string
+	for line := range strings.Lines(exit.Stderr) {
+		if strings.Contains(line, `"event_name":"scaler.panicked"`) {
+			panicked = append(panicked, line)
+		}
+	}
+	if len(panicked) != 1 || !strings.Contains(panicked[0], `scaler_test.(*armedClock).Now()`) || !strings.Contains(panicked[0], `(*Scaler).track.func1()`) {
+		t.Fatalf("scaler.panicked lines = %q, want one naming the clock and the exit watcher", panicked)
+	}
+}

@@ -55,9 +55,12 @@ func TestARepairFailureIsLoggedAndTheNextStepRuns(t *testing.T) {
 		if failure.Level != slog.LevelError {
 			t.Errorf("repair failure logged at %s, want ERROR", failure.Level)
 		}
-		if !strings.Contains(failure.Attributes["error"].String(), "storage-0f3a9c71") {
-			t.Errorf("repair failure lacks its error: %v", failure.Attributes)
+		if got := failure.Attributes["exception.stacktrace"].String(); got != "*fmt.wrapError\n*exec.ExitError" {
+			t.Errorf("repair failure trace = %q, want the wrapper and the exit error", got)
 		}
+	}
+	if strings.Contains(r.logs.String(), "storage-0f3a9c71") {
+		t.Errorf("the log holds the error output of podman: %s", r.logs)
 	}
 }
 

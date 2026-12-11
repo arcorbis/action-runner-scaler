@@ -129,18 +129,22 @@ The `run` command writes one JSON object per line to standard error, in the Open
 - `resource`: `service.name` `action-runner-scaler`, `service.version`, `service.instance.id` drawn at start, `deployment.environment.name` `ci`, and `process.pid`. `OTEL_RESOURCE_ATTRIBUTES` (comma-separated `key=value` pairs, percent-encoded) overrides or adds keys, and `OTEL_SERVICE_NAME` overrides `service.name`. A malformed `OTEL_RESOURCE_ATTRIBUTES` stops `run` before any call to GitHub.
 - `attributes`: the variable data, a group as a dotted prefix. A line at `WARN` and above also carries `code.function.name`, `code.file.path` (relative to the repository root, or `module@version/...` for a library) and `code.line.number`.
 
+A failure carries `error.type` and `exception.type`, the dynamic Go type of the error (`*fmt.wrapError`), and `exception.stacktrace`, one line per type of its `Unwrap` chain, outermost first, each member of an `errors.Join` with its own indented chain. An error message is written, in `exception.message` and on its line of the chain, only for a type that implements `logging.SafeError`; no type does today. A trace above 256 KiB keeps its first and last lines and replaces the lines between with `[… N frames omitted …]`. A panic writes the stack of its goroutine, with the argument words of each function line removed. The other commands write their error as one line of plain text.
+
 A field without a value is left out. A runner is named by `runner.id`, the random suffix of its name, and `runner.class`: the full runner name and the `host` label appear in no line. Durations are seconds, as numbers.
 
 ```json
-{"timestamp":"2026-12-10T08:14:03.123456789Z","severity_text":"ERROR","body":"repair step failed","severity_number":17,"event_name":"repair.step.failed","resource":{"service.name":"action-runner-scaler","service.version":"v1.1.0","service.instance.id":"6f1c2a9e0b7d4c3a8e5f1d2c3b4a5968","deployment.environment.name":"ci","process.pid":4242},"attributes":{"runner.class":"small","runner.repair.step":"system_check","error":"exit status 125","code.function.name":"github.com/arcorbis/action-runner-scaler/internal/podman.(*Runtime).Repair","code.file.path":"internal/podman/repair.go","code.line.number":26}}
+{"timestamp":"2026-12-10T08:14:03.123456789Z","severity_text":"ERROR","body":"repair step failed","severity_number":17,"event_name":"repair.step.failed","resource":{"service.name":"action-runner-scaler","service.version":"v1.1.0","service.instance.id":"6f1c2a9e0b7d4c3a8e5f1d2c3b4a5968","deployment.environment.name":"ci","process.pid":4242},"attributes":{"runner.class":"small","runner.repair.step":"system_check","error.type":"*fmt.wrapError","exception.type":"*fmt.wrapError","exception.stacktrace":"*fmt.wrapError\n*exec.ExitError","code.function.name":"github.com/arcorbis/action-runner-scaler/internal/podman.(*Runtime).Repair","code.file.path":"internal/podman/repair.go","code.line.number":26}}
 ```
 
 | Event | Level | Attributes |
 |---|---|---|
 | `scaler.started` | INFO | `runner.class.count` |
 | `scaler.stopped` | INFO | none; written when a cancel stopped every class |
+| `scaler.failed` | FATAL | `error.type`, `exception.*`; written when `run` returns an error, before the exit with code 1 |
+| `scaler.panicked` | FATAL | `exception.type`, `exception.stacktrace`; written on a panic in a goroutine of the scaler, before the exit with code 2 |
 | `scaleset.serving` | INFO | `runner.class`, `runner.scale_set.id`, `runner.scale_set.max_runners` |
-| `session.close.failed` | ERROR | `runner.class`, `error` |
+| `session.close.failed` | ERROR | `runner.class`, `error.type`, `exception.*` |
 | `listener.message` | as the library writes it | the library's attributes, under `listener.` |
 | `runner.started` | INFO | `runner.id`, `runner.class` |
 | `runner.adopted` | INFO | `runner.id`, `runner.class` |
@@ -149,9 +153,9 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `surplus`), `runner.idle.duration` (idle only) |
 | `runner.class.paused` | ERROR | `runner.id`, `runner.class`, `runner.early_exits`, `runner.pause.duration` |
 | `repair.step.done` | INFO | `runner.class`, `runner.repair.step` (`system_check`, `pull`) |
-| `repair.step.failed` | ERROR | `runner.class`, `runner.repair.step`, `error` |
+| `repair.step.failed` | ERROR | `runner.class`, `runner.repair.step`, `error.type`, `exception.*` |
 | `machine.started` | INFO | `runner.machine.name` |
 | `machine.kept` | INFO | `runner.machine.name` |
 | `machine.stopped` | INFO | `runner.machine.name` |
-| `machine.list.failed` | ERROR | `runner.machine.name`, `error` |
-| `machine.stop.failed` | ERROR | `runner.machine.name`, `error` |
+| `machine.list.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
+| `machine.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
