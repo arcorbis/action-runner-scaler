@@ -33,8 +33,9 @@ import (
 )
 
 const (
-	tokenSentinel = "invented-bootstrap-token"
-	jitSentinel   = "invented-jit-configuration"
+	hostLabel     = "canary-host"
+	tokenSentinel = "canary-bootstrap-token"
+	jitSentinel   = "canary-jit-configuration"
 	// keyBody is the base64 of "KEYSENTINEL".
 	keyBody      = "S0VZU0VOVElORUw="
 	keyPEM       = "-----BEGIN PRIVATE KEY-----\n" + keyBody + "\n-----END PRIVATE KEY-----\n"
@@ -45,14 +46,15 @@ const (
 	runnerImage  = "registry.invented/runner:1.0.0@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 )
 
-// TestMain makes the test binary the fake bws when a symlink named fakeBwsName runs it.
+// TestMain makes the test binary the fake bws when a symlink named fakeBwsName runs it, and the fake podman when
+// its environment sets podmantest.Switch.
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == fakeBwsName {
 		out, _ := json.Marshal(map[string]string{"value": keyPEM})
 		os.Stdout.Write(out)
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	podmantest.Main(m)
 }
 
 // fetchedKey runs the real credentials.FetchKey against the fake bws, outside any bubble.
@@ -77,8 +79,8 @@ func fetchedKey(t *testing.T, token credentials.Token) credentials.Key {
 
 func writeToken(t *testing.T) string {
 	t.Helper()
-	directory := filepath.Join(t.TempDir(), "bootstrap")
-	if err := os.Mkdir(directory, 0o700); err != nil {
+	directory := filepath.Join(t.TempDir(), "home", "canary", "bootstrap")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(directory, "token")
@@ -99,7 +101,7 @@ func writeConfig(t *testing.T, tokenPath string, classes map[string]int, machine
 	content, err := json.Marshal(map[string]any{
 		"organization_url":     organization,
 		"runner_group":         scaleset.DefaultRunnerGroup,
-		"host":                 "canary-host",
+		"host":                 hostLabel,
 		"architecture":         "ARM64",
 		"image":                runnerImage,
 		"classes":              classes,
