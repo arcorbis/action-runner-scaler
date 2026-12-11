@@ -1,2 +1,2 @@
-// Package githubtest provides fakes of the GitHub calls that a scaler makes: job acquisition and JIT configurations.
+// Package githubtest provides fakes of the GitHub client calls: JIT configurations.
 package githubtest

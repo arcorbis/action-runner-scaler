@@ -15,13 +15,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/actions/scaleset"
-	"github.com/actions/scaleset/listener"
-
-	"github.com/arcorbis/action-runner-scaler/internal/github/githubtest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler/scalertest"
 )
 
 const (
@@ -34,8 +31,8 @@ const (
 type rig struct {
 	scaler  *scaler.Scaler
 	config  scaler.Config
-	jobs    *githubtest.Jobs
-	configs *githubtest.Configs
+	jobs    *scalertest.Jobs
+	configs *scalertest.Configs
 	runtime *runnertest.Runtime
 	places  *runner.Pool
 	logs    *syncBuffer
@@ -58,25 +55,24 @@ func newRigWithRandom(t *testing.T, places int, random io.Reader) *rig {
 		t.Fatal(err)
 	}
 	r := &rig{
-		jobs:    &githubtest.Jobs{},
-		configs: &githubtest.Configs{JIT: sentinel},
+		jobs:    &scalertest.Jobs{},
+		configs: &scalertest.Configs{JIT: sentinel},
 		runtime: &runnertest.Runtime{},
 		places:  pool,
 		logs:    &syncBuffer{},
 	}
 	t.Cleanup(r.runtime.ExitAll)
 	r.config = scaler.Config{
-		Host:       testHost,
-		Class:      class,
-		Image:      testImage,
-		ScaleSetID: 7,
-		Jobs:       r.jobs,
-		Configs:    r.configs,
-		Runtime:    r.runtime,
-		Places:     pool,
-		IdleDelay:  testIdleDelay,
-		Random:     random,
-		Logger:     slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Host:      testHost,
+		Class:     class,
+		Image:     testImage,
+		Jobs:      r.jobs,
+		Configs:   r.configs,
+		Runtime:   r.runtime,
+		Places:    pool,
+		IdleDelay: testIdleDelay,
+		Random:    random,
+		Logger:    slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	r.scaler, err = scaler.New(r.config)
 	if err != nil {
@@ -94,16 +90,9 @@ func (r *rig) free(t *testing.T) int {
 	return free
 }
 
-func message(assigned int, requestIDs ...int64) *scaleset.RunnerScaleSetMessage {
-	m := &scaleset.RunnerScaleSetMessage{
-		Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: assigned},
-	}
-	for _, id := range requestIDs {
-		m.JobAvailableMessages = append(m.JobAvailableMessages, &scaleset.JobAvailable{
-			JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: id},
-		})
-	}
-	return m
+// message returns a message that assigns the number of jobs and offers the request IDs.
+func message(assigned int, requestIDs ...int64) scaler.Message {
+	return scaler.Message{Assigned: &assigned, Available: requestIDs}
 }
 
 func TestNewRejectsAMissingOrInvalidField(t *testing.T) {
@@ -116,15 +105,14 @@ func TestNewRejectsAMissingOrInvalidField(t *testing.T) {
 		t.Fatal(err)
 	}
 	valid := scaler.Config{
-		Host:       testHost,
-		Class:      class,
-		Image:      testImage,
-		ScaleSetID: 1,
-		Jobs:       &githubtest.Jobs{},
-		Configs:    &githubtest.Configs{JIT: sentinel},
-		Runtime:    &runnertest.Runtime{},
-		Places:     pool,
-		IdleDelay:  time.Minute,
+		Host:      testHost,
+		Class:     class,
+		Image:     testImage,
+		Jobs:      &scalertest.Jobs{},
+		Configs:   &scalertest.Configs{JIT: sentinel},
+		Runtime:   &runnertest.Runtime{},
+		Places:    pool,
+		IdleDelay: time.Minute,
 	}
 	if _, err := scaler.New(valid); err != nil {
 		t.Fatalf("New rejected a valid configuration: %v", err)
@@ -138,8 +126,6 @@ func TestNewRejectsAMissingOrInvalidField(t *testing.T) {
 		{"Host", func(c *scaler.Config) { c.Host = "Mac_Mini" }},
 		{"Class", func(c *scaler.Config) { c.Class = runner.Class{} }},
 		{"Image", func(c *scaler.Config) { c.Image = "" }},
-		{"ScaleSetID", func(c *scaler.Config) { c.ScaleSetID = 0 }},
-		{"ScaleSetID", func(c *scaler.Config) { c.ScaleSetID = -3 }},
 		{"Jobs", func(c *scaler.Config) { c.Jobs = nil }},
 		{"Configs", func(c *scaler.Config) { c.Configs = nil }},
 		{"Runtime", func(c *scaler.Config) { c.Runtime = nil }},
@@ -163,10 +149,6 @@ func TestNewRejectsAMissingOrInvalidField(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestScalerImplementsTheListenerInterface(t *testing.T) {
-	var _ listener.Scaler = (*scaler.Scaler)(nil)
 }
 
 func TestOneAvailableJobStartsOneRunner(t *testing.T) {
@@ -194,9 +176,6 @@ func TestOneAvailableJobStartsOneRunner(t *testing.T) {
 		}
 		if got := r.configs.Names(); !slices.Equal(got, []string{name}) {
 			t.Fatalf("Configs names = %q, want [%q]", got, name)
-		}
-		if got := r.configs.ScaleSetIDs(); !slices.Equal(got, []int{7}) {
-			t.Fatalf("Configs scale set IDs = %v, want [7]", got)
 		}
 		if got := r.scaler.Running(); got != 1 {
 			t.Fatalf("Running = %d, want 1", got)
@@ -250,7 +229,7 @@ func TestAFullClassPostponesARunnerUntilALaterMessage(t *testing.T) {
 			t.Fatalf("Running = %d, want 2", got)
 		}
 
-		if err := r.scaler.Scale(context.Background(), nil); err != nil {
+		if err := r.scaler.Scale(context.Background(), scaler.Message{}); err != nil {
 			t.Fatalf("Scale(nil) with a full class: %v", err)
 		}
 		if got := len(r.runtime.Requests()); got != 2 {
@@ -259,7 +238,7 @@ func TestAFullClassPostponesARunnerUntilALaterMessage(t *testing.T) {
 
 		r.runtime.Exit(0)
 		synctest.Wait()
-		if err := r.scaler.Scale(context.Background(), nil); err != nil {
+		if err := r.scaler.Scale(context.Background(), scaler.Message{}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -334,30 +313,17 @@ func TestAConfigsErrorIsReturnedAndReleasesThePlace(t *testing.T) {
 	}
 }
 
-func TestAnUnusableConfigurationReleasesThePlace(t *testing.T) {
-	cases := []struct {
-		name  string
-		setup func(*githubtest.Configs)
-	}{
-		{"nil configuration", func(f *githubtest.Configs) { f.NilConfig = true }},
-		{"empty configuration", func(f *githubtest.Configs) {
-			f.Config = &scaleset.RunnerScaleSetJitRunnerConfig{}
-		}},
+func TestAnEmptyConfigurationReleasesThePlace(t *testing.T) {
+	r := newRig(t, 1)
+	r.configs.JIT = ""
+	if err := r.scaler.Scale(context.Background(), message(1, 5)); err == nil {
+		t.Fatal("Scale accepted an empty configuration")
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			r := newRig(t, 1)
-			c.setup(r.configs)
-			if err := r.scaler.Scale(context.Background(), message(1, 5)); err == nil {
-				t.Fatal("Scale accepted an unusable configuration")
-			}
-			if got := len(r.runtime.Requests()); got != 0 {
-				t.Fatalf("%d runs, want 0", got)
-			}
-			if got := r.free(t); got != 1 {
-				t.Fatalf("Free = %d, want 1", got)
-			}
-		})
+	if got := len(r.runtime.Requests()); got != 0 {
+		t.Fatalf("%d runs, want 0", got)
+	}
+	if got := r.free(t); got != 1 {
+		t.Fatalf("Free = %d, want 1", got)
 	}
 }
 
@@ -415,8 +381,8 @@ func TestAClassTheHostDoesNotServeIsAnError(t *testing.T) {
 	}
 	runtime := &runnertest.Runtime{}
 	s, err := scaler.New(scaler.Config{
-		Host: testHost, Class: class, Image: testImage, ScaleSetID: 1,
-		Jobs: &githubtest.Jobs{}, Configs: &githubtest.Configs{JIT: sentinel}, Runtime: runtime, Places: pool, IdleDelay: testIdleDelay,
+		Host: testHost, Class: class, Image: testImage,
+		Jobs: &scalertest.Jobs{}, Configs: &scalertest.Configs{JIT: sentinel}, Runtime: runtime, Places: pool, IdleDelay: testIdleDelay,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -463,10 +429,9 @@ func TestAMessageWithoutStatisticsKeepsTheDesiredCount(t *testing.T) {
 		}
 		synctest.Wait()
 
-		for _, m := range []*scaleset.RunnerScaleSetMessage{
-			{MessageID: 2},
-			nil,
-			{MessageID: 3, JobStartedMessages: []*scaleset.JobStarted{{}}},
+		for _, m := range []scaler.Message{
+			{},
+			{Started: []string{"mac-mini-small-00000000"}},
 		} {
 			if err := r.scaler.Scale(context.Background(), m); err != nil {
 				t.Fatal(err)
@@ -482,7 +447,7 @@ func TestAMessageWithoutStatisticsKeepsTheDesiredCount(t *testing.T) {
 
 		r.runtime.Exit(0)
 		synctest.Wait()
-		if err := r.scaler.Scale(context.Background(), &scaleset.RunnerScaleSetMessage{MessageID: 4}); err != nil {
+		if err := r.scaler.Scale(context.Background(), scaler.Message{}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -494,10 +459,8 @@ func TestAMessageWithoutStatisticsKeepsTheDesiredCount(t *testing.T) {
 
 func TestNothingStartsBeforeAnyStatistics(t *testing.T) {
 	r := newRig(t, 2)
-	for _, m := range []*scaleset.RunnerScaleSetMessage{nil, {}} {
-		if err := r.scaler.Scale(context.Background(), m); err != nil {
-			t.Fatal(err)
-		}
+	if err := r.scaler.Scale(context.Background(), scaler.Message{}); err != nil {
+		t.Fatal(err)
 	}
 	if got := len(r.runtime.Requests()); got != 0 {
 		t.Fatalf("%d runs, want 0", got)
@@ -530,7 +493,7 @@ func TestLoweringTheDesiredCountStopsNothing(t *testing.T) {
 		if got := r.scaler.Running(); got != 0 {
 			t.Fatalf("Running = %d after the exit, want 0", got)
 		}
-		if err := r.scaler.Scale(context.Background(), nil); err != nil {
+		if err := r.scaler.Scale(context.Background(), scaler.Message{}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -606,14 +569,14 @@ func TestRunningNeverExceedsTheDesiredCountOrThePlaces(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 3)
 		steps := []struct {
-			message *scaleset.RunnerScaleSetMessage
+			message scaler.Message
 			exit    int
 			want    int
 		}{
 			{message(1, 1), -1, 1},
 			{message(5, 2, 3, 4, 5), -1, 3},
 			{message(2), 0, 2},
-			{nil, 1, 2},
+			{scaler.Message{}, 1, 2},
 			{message(0), -1, 2},
 		}
 		for i, step := range steps {

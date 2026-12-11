@@ -22,15 +22,17 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/github"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler"
 	"github.com/arcorbis/action-runner-scaler/internal/service"
 )
 
 const systemName = "action-runner-scaler"
 
-// Podman is the container runtime and the podman command. *podman.Runtime satisfies both.
+// Podman is the container runtime, the podman command and the repair of its storage. *podman.Runtime satisfies all three.
 type Podman interface {
 	runner.Runtime
 	podman.Commands
+	scaler.Repairer
 }
 
 // Dependencies holds the constructors of everything outside the process, so that a test injects fakes.

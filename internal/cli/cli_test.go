@@ -27,6 +27,7 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler/scalertest"
 )
 
 const (
@@ -38,6 +39,7 @@ const (
 	secretID     = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 	fakeBwsName  = "bws-fake"
 	organization = "https://github.com/invented-org"
+	runnerImage  = "registry.invented/runner:1.0.0@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 )
 
 // TestMain makes the test binary the fake bws when a symlink named fakeBwsName runs it.
@@ -96,7 +98,7 @@ func writeConfig(t *testing.T, tokenPath string, classes map[string]int, machine
 		"runner_group":         scaleset.DefaultRunnerGroup,
 		"host":                 "invented-host",
 		"architecture":         "ARM64",
-		"image":                "registry.invented/runner:1.0.0@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+		"image":                runnerImage,
 		"classes":              classes,
 		"github_app":           map[string]any{"client_id": "Iv1.invented", "installation_id": 7},
 		"bitwarden":            map[string]any{"secret_id": secretID, "bws_path": "/opt/invented/bws"},
@@ -188,10 +190,11 @@ func (l *fakeListener) Run(ctx context.Context, scaler listener.Scaler) error {
 	return l.run(ctx, scaler)
 }
 
-// fakePodman is the podman of a run: a runtime that runs nothing, and podman commands whose machine runs.
+// fakePodman is the podman of a run: a runtime that runs nothing, podman commands whose machine runs, and a repair that records its image.
 type fakePodman struct {
 	*runnertest.Runtime
 	*podmantest.Commands
+	*scalertest.Repairer
 	path string
 	env  []string
 }
@@ -203,6 +206,7 @@ func newFakePodman(existing map[runner.ClassName][]string) *fakePodman {
 			OnList: func(class runner.ClassName) ([]string, error) { return existing[class], nil },
 		},
 		Commands: &podmantest.Commands{State: podmantest.Running},
+		Repairer: &scalertest.Repairer{},
 	}
 }
 
@@ -554,6 +558,44 @@ func TestLogsHoldNoSecret(t *testing.T) {
 			if strings.Contains(logs, secret) {
 				t.Errorf("logs hold %q", secret)
 			}
+		}
+	})
+}
+
+func TestAClassIssuesTheConfigurationsOfItsScaleSetAndRepairsItsStorage(t *testing.T) {
+	token, err := credentials.LoadToken(writeToken(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := fetchedKey(t, token)
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(key)
+		h.behaviour[11] = func(ctx context.Context, scaler listener.Scaler) error {
+			message := &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 3}}
+			if err := scaler.Scale(ctx, message); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		path := writeConfig(t, writeToken(t), map[string]int{"small": 3}, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{}) }()
+		synctest.Wait()
+		// Three runners exit before they take a job: the class pauses and its storage is repaired.
+		h.podman.ExitAll()
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		if got := h.client.ScaleSetIDs(); !slices.Equal(got, []int{11, 11, 11}) {
+			t.Errorf("JIT configuration scale set IDs = %v, want [11 11 11]", got)
+		}
+		if got := h.podman.Images(); !slices.Equal(got, []string{runnerImage}) {
+			t.Errorf("repaired images = %q, want [%s]", got, runnerImage)
 		}
 	})
 }

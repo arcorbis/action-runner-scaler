@@ -79,7 +79,7 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 }
 
 // newRuntime returns the podman runtime, wrapped by the machine when the configuration names one,
-// and the podman command that repairs the container storage.
+// and the podman runtime itself as the repairer of the container storage.
 func newRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger) (runner.Runtime, scaler.Repairer, error) {
 	runtime, err := deps.NewPodman(cfg.Podman.Path, cfg.Podman.Environment, logger)
 	if err != nil {
@@ -153,18 +153,21 @@ func serveClass(ctx context.Context, class runner.Class, scaleSetID int, cfg con
 	if err != nil {
 		return fmt.Errorf("create the listener: %w", err)
 	}
+	configs, err := github.NewJITConfigs(client, scaleSetID)
+	if err != nil {
+		return err
+	}
 	scale, err := scaler.New(scaler.Config{
-		Host:       cfg.Host,
-		Class:      class,
-		Image:      cfg.Image,
-		ScaleSetID: scaleSetID,
-		Jobs:       session,
-		Configs:    client,
-		Runtime:    runtime,
-		Repairer:   repairer,
-		Places:     pool,
-		IdleDelay:  cfg.RunnerIdleDelay,
-		Logger:     logger,
+		Host:      cfg.Host,
+		Class:     class,
+		Image:     cfg.Image,
+		Jobs:      session,
+		Configs:   configs,
+		Runtime:   runtime,
+		Repairer:  repairer,
+		Places:    pool,
+		IdleDelay: cfg.RunnerIdleDelay,
+		Logger:    logger,
 	})
 	if err != nil {
 		return err
@@ -173,5 +176,5 @@ func serveClass(ctx context.Context, class runner.Class, scaleSetID int, cfg con
 		return err
 	}
 	logger.Info("serving the scale set", slog.String("class", string(class.Name)), slog.Int("scaleSetID", scaleSetID), slog.Int("maxRunners", maximum))
-	return listening.Run(ctx, scale)
+	return listening.Run(ctx, github.Messages{Scaler: scale})
 }

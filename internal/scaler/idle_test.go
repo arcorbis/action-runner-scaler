@@ -9,15 +9,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/actions/scaleset"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler"
 )
 
 // started returns a message that reports the start of a job on each named runner.
-func started(assigned int, names ...string) *scaleset.RunnerScaleSetMessage {
+func started(assigned int, names ...string) scaler.Message {
 	m := message(assigned)
-	for _, name := range names {
-		m.JobStartedMessages = append(m.JobStartedMessages, &scaleset.JobStarted{RunnerName: name})
-	}
+	m.Started = names
 	return m
 }
 
@@ -43,7 +41,7 @@ func (r *rig) startRunners(t *testing.T, n int) {
 	}
 }
 
-func (r *rig) scale(t *testing.T, m *scaleset.RunnerScaleSetMessage) error {
+func (r *rig) scale(t *testing.T, m scaler.Message) error {
 	t.Helper()
 	err := r.scaler.Scale(context.Background(), m)
 	synctest.Wait()
@@ -188,17 +186,6 @@ func TestAJobStartedForAnUnknownNameIsIgnored(t *testing.T) {
 	})
 }
 
-func TestANilJobStartedEntryIsIgnored(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t, 1)
-		m := message(0)
-		m.JobStartedMessages = []*scaleset.JobStarted{nil}
-		if err := r.scale(t, m); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
-
 func TestAStopFailureIsReturnedAndRetriedOnTheNextCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 2)
@@ -220,13 +207,13 @@ func TestAStopFailureIsReturnedAndRetriedOnTheNextCall(t *testing.T) {
 		}
 
 		delete(r.runtime.StopErr, name)
-		if err := r.scale(t, nil); err != nil {
+		if err := r.scale(t, scaler.Message{}); err != nil {
 			t.Fatal(err)
 		}
 		if got := r.runtime.Stopped(); !slices.Equal(got, []string{name, name}) {
 			t.Fatalf("Stop calls = %v, want the failed one retried", got)
 		}
-		if err := r.scale(t, nil); err != nil {
+		if err := r.scale(t, scaler.Message{}); err != nil {
 			t.Fatal(err)
 		}
 		if got := len(r.runtime.Stopped()); got != 2 {

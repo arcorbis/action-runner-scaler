@@ -2,7 +2,6 @@ package scaler_test
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -10,8 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler/scalertest"
 )
 
 const pausedMessage = "class paused after repeated early exits"
@@ -34,14 +33,12 @@ func (c *fakeClock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-var repairCommands = []string{"system check --repair", "pull " + testImage}
-
 // breakerRig returns a rig whose scaler uses a fake clock and a fake repairer.
-func breakerRig(t *testing.T, places int) (*rig, *fakeClock, *podmantest.Commands) {
+func breakerRig(t *testing.T, places int) (*rig, *fakeClock, *scalertest.Repairer) {
 	t.Helper()
 	r := newRig(t, places)
 	clock := &fakeClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
-	repairer := &podmantest.Commands{}
+	repairer := &scalertest.Repairer{}
 	config := r.config
 	config.Now = clock.Now
 	config.Repairer = repairer
@@ -84,13 +81,13 @@ func TestThreeEarlyExitsPauseTheClassAndRepairTheRuntime(t *testing.T) {
 		r, clock, repairer := breakerRig(t, 6)
 		r.startRunners(t, 3)
 		r.exit(0, 1)
-		if r.pauseCount() != 0 || len(repairer.Calls()) != 0 {
+		if r.pauseCount() != 0 || len(repairer.Images()) != 0 {
 			t.Fatalf("two early exits paused the class: %s", r.logs.String())
 		}
 		r.exit(2)
 
-		if got := repairer.Calls(); !slices.Equal(got, repairCommands) {
-			t.Fatalf("repair commands = %v, want %v", got, repairCommands)
+		if got := repairer.Images(); !slices.Equal(got, []string{testImage}) {
+			t.Fatalf("repaired images = %v, want [%s]", got, testImage)
 		}
 		line := r.lastPause(t)
 		for _, want := range []string{"level=ERROR", "class=small", "count=3", "pause=1m0s"} {
@@ -124,7 +121,7 @@ func TestARunnerThatTookAJobResetsTheCount(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.exit(3, 4)
-		if r.pauseCount() != 0 || len(repairer.Calls()) != 0 {
+		if r.pauseCount() != 0 || len(repairer.Images()) != 0 {
 			t.Fatalf("early exits after a job paused the class: %s", r.logs.String())
 		}
 		if err := r.scale(t, message(5)); err != nil {
@@ -151,7 +148,7 @@ func TestARunnerThatExitsAfterItsJobIsNotAnEarlyExit(t *testing.T) {
 			}
 		}
 		r.exit(0, 1, 2, 3)
-		if r.pauseCount() != 0 || len(repairer.Calls()) != 0 {
+		if r.pauseCount() != 0 || len(repairer.Images()) != 0 {
 			t.Fatalf("exits after a job paused the class: %s", r.logs.String())
 		}
 	})
@@ -173,7 +170,7 @@ func TestAnIdleStoppedRunnerIsNotAnEarlyExit(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.exit(3, 4)
-		if r.pauseCount() != 0 || len(repairer.Calls()) != 0 {
+		if r.pauseCount() != 0 || len(repairer.Images()) != 0 {
 			t.Fatalf("idle stops counted as early exits: %s", r.logs.String())
 		}
 	})
@@ -189,7 +186,7 @@ func TestARunnerEndedByAShutdownIsNotAnEarlyExit(t *testing.T) {
 		synctest.Wait()
 		cancel()
 		r.exit(0, 1, 2)
-		if r.pauseCount() != 0 || len(repairer.Calls()) != 0 {
+		if r.pauseCount() != 0 || len(repairer.Images()) != 0 {
 			t.Fatalf("a shutdown counted as early exits: %s", r.logs.String())
 		}
 	})
@@ -226,8 +223,8 @@ func TestThePauseDoublesAtEachNewPauseAndStopsAtThirtyMinutes(t *testing.T) {
 			if line := r.lastPause(t); !strings.Contains(line, "pause="+pause.String()) {
 				t.Fatalf("pause %d: record %q, want pause=%s", i+1, line, pause)
 			}
-			if got := len(repairer.Calls()); got != 2*(i+1) {
-				t.Fatalf("pause %d: %d repair commands, want %d", i+1, got, 2*(i+1))
+			if got := len(repairer.Images()); got != i+1 {
+				t.Fatalf("pause %d: %d repairs, want %d", i+1, got, i+1)
 			}
 			clock.Advance(pause - time.Second)
 			if err := r.scale(t, message(1)); err != nil {
@@ -271,51 +268,17 @@ func TestARunnerThatTookAJobResetsTheBackoff(t *testing.T) {
 	})
 }
 
-func TestARepairFailureIsLoggedAndTheScalerContinues(t *testing.T) {
+func TestTheRepairIsBoundedByTenMinutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r, clock, repairer := breakerRig(t, 8)
-		repairer.Errs = map[string]error{
-			"system check --repair": errors.New("storage is broken"),
-			"pull " + testImage:     errors.New("registry is down"),
-		}
+		r, _, repairer := breakerRig(t, 8)
 		r.startRunners(t, 3)
 		r.exit(0, 1, 2)
-		if got := repairer.Calls(); !slices.Equal(got, repairCommands) {
-			t.Fatalf("repair commands = %v, want both to run after a failure", got)
+		deadlines := repairer.Deadlines()
+		if len(deadlines) != 1 {
+			t.Fatalf("%d repairs, want 1", len(deadlines))
 		}
-		logs := r.logs.String()
-		for _, want := range []string{"storage is broken", "registry is down"} {
-			if !strings.Contains(logs, want) {
-				t.Errorf("logs lack %q: %s", want, logs)
-			}
-		}
-		for _, line := range strings.Split(logs, "\n") {
-			if strings.Contains(line, "is broken") || strings.Contains(line, "is down") {
-				if !strings.Contains(line, "level=WARN") && !strings.Contains(line, "level=ERROR") {
-					t.Errorf("repair failure logged below WARN: %q", line)
-				}
-			}
-		}
-		clock.Advance(time.Minute)
-		if err := r.scale(t, message(3)); err != nil {
-			t.Fatal(err)
-		}
-		if got := len(r.runtime.Requests()); got != 6 {
-			t.Fatalf("%d runs after the pause, want 6", got)
-		}
-	})
-}
-
-func TestARepairThatSucceedsIsLogged(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r, _, _ := breakerRig(t, 8)
-		r.startRunners(t, 3)
-		r.exit(0, 1, 2)
-		logs := r.logs.String()
-		for _, want := range []string{"podman system check --repair", "podman pull"} {
-			if !strings.Contains(logs, want) {
-				t.Errorf("logs lack %q: %s", want, logs)
-			}
+		if got := time.Until(deadlines[0]); got != 10*time.Minute {
+			t.Fatalf("repair deadline in %s, want 10m0s", got)
 		}
 	})
 }
@@ -371,8 +334,8 @@ func TestExitsDuringAPauseDoNotStartANewPause(t *testing.T) {
 		if r.pauseCount() != 1 {
 			t.Fatalf("pauses = %d, want 1", r.pauseCount())
 		}
-		if got := len(repairer.Calls()); got != 2 {
-			t.Fatalf("%d repair commands, want 2", got)
+		if got := len(repairer.Images()); got != 1 {
+			t.Fatalf("%d repairs, want 1", got)
 		}
 		if line := r.lastPause(t); !strings.Contains(line, "pause=1m0s") {
 			t.Fatalf("pause record %q, want pause=1m0s", line)

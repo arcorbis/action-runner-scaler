@@ -23,7 +23,7 @@ const (
 // Runtime runs the runner containers with the podman command.
 // Every child process receives the base environment and nothing of the scaler's own.
 type Runtime struct {
-	// Logger receives one record per container exit. Nil discards them.
+	// Logger receives one record per container exit and per repair step. Nil discards them.
 	Logger *slog.Logger
 
 	path        string

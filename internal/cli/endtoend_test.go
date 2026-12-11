@@ -23,6 +23,7 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler/scalertest"
 )
 
 const (
@@ -181,6 +182,7 @@ func recordingPodman(started chan<- string) *fakePodman {
 	return &fakePodman{
 		Runtime:  &runnertest.Runtime{OnRun: func(request runner.Request) { started <- request.Name }},
 		Commands: &podmantest.Commands{State: podmantest.Stopped},
+		Repairer: &scalertest.Repairer{},
 	}
 }
 

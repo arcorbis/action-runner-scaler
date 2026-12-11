@@ -13,37 +13,45 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/actions/scaleset"
-	"github.com/actions/scaleset/listener"
-
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
-// Jobs acquires the jobs a scale set is offered. scaleset's session client satisfies it.
+// Jobs acquires the jobs a scale set is offered.
 type Jobs interface {
 	AcquireJobs(ctx context.Context, requestIDs []int64) ([]int64, error)
 }
 
-// Configs issues just-in-time runner configurations. *scaleset.Client satisfies it.
+// Configs issues the just-in-time configurations of the runners of one scale set.
 type Configs interface {
-	GenerateJitRunnerConfig(ctx context.Context, setting *scaleset.RunnerScaleSetJitRunnerSetting, scaleSetID int) (*scaleset.RunnerScaleSetJitRunnerConfig, error)
+	// JITConfig returns the encoded just-in-time configuration of the runner name, or an empty string when the service issued none.
+	JITConfig(ctx context.Context, name string) (string, error)
 }
 
-// Repairer runs podman commands. *podman.Runtime satisfies it.
+// Repairer repairs the container runtime of a paused class.
 type Repairer interface {
-	Output(ctx context.Context, arguments ...string) (string, error)
+	// Repair checks and repairs the runtime, then pulls the image. It logs each failure and returns once every step ran.
+	Repair(ctx context.Context, image string)
+}
+
+// Message is what the scale set reports in one poll. The zero value reports nothing.
+type Message struct {
+	// Available holds the runner request ID of each job offered to the scale set.
+	Available []int64
+	// Started holds the name of each runner on which a job started.
+	Started []string
+	// Assigned is the number of jobs assigned to the scale set. Nil when the poll carries no statistics.
+	Assigned *int
 }
 
 // Config holds what a Scaler needs. Every field but Random and Logger is required.
 type Config struct {
-	Host       string
-	Class      runner.Class
-	Image      string
-	ScaleSetID int
-	Jobs       Jobs
-	Configs    Configs
-	Runtime    runner.Runtime
-	Places     *runner.Pool
+	Host    string
+	Class   runner.Class
+	Image   string
+	Jobs    Jobs
+	Configs Configs
+	Runtime runner.Runtime
+	Places  *runner.Pool
 	// IdleDelay is how long a runner may wait for its job before Scale stops it, when more run than are wanted. It is above zero.
 	IdleDelay time.Duration
 	// Repairer runs the repair when the class pauses. Nil skips the repair.
@@ -80,8 +88,6 @@ type tracked struct {
 	stopping bool
 }
 
-var _ listener.Scaler = (*Scaler)(nil)
-
 // New returns a scaler, or an error naming the field that is missing or invalid.
 func New(config Config) (*Scaler, error) {
 	switch {
@@ -91,8 +97,6 @@ func New(config Config) (*Scaler, error) {
 		return nil, errors.New("Class is missing")
 	case config.Image == "":
 		return nil, errors.New("Image is missing")
-	case config.ScaleSetID < 1:
-		return nil, fmt.Errorf("ScaleSetID is %d, want at least 1", config.ScaleSetID)
 	case config.Jobs == nil:
 		return nil, errors.New("Jobs is missing")
 	case config.Configs == nil:
@@ -123,16 +127,14 @@ func (s *Scaler) Running() int {
 // It then stops the runners that waited longer than IdleDelay for a job, while more run than are wanted,
 // and starts runners until Running reaches the number of jobs assigned.
 // A full size class ends the starting without an error: a later message starts the rest.
-func (s *Scaler) Scale(ctx context.Context, message *scaleset.RunnerScaleSetMessage) error {
-	if message != nil {
-		if err := s.acquire(ctx, message); err != nil {
-			return err
-		}
-		if message.Statistics != nil {
-			s.desired = message.Statistics.TotalAssignedJobs
-		}
-		s.markBusy(message)
+func (s *Scaler) Scale(ctx context.Context, message Message) error {
+	if err := s.acquire(ctx, message.Available); err != nil {
+		return err
 	}
+	if message.Assigned != nil {
+		s.desired = *message.Assigned
+	}
+	s.markBusy(message.Started)
 	if err := s.stopIdle(ctx); err != nil {
 		return err
 	}
@@ -149,14 +151,11 @@ func (s *Scaler) Scale(ctx context.Context, message *scaleset.RunnerScaleSetMess
 }
 
 // markBusy marks the runner of each started job busy. A name that is not counted is ignored.
-func (s *Scaler) markBusy(message *scaleset.RunnerScaleSetMessage) {
+func (s *Scaler) markBusy(names []string) {
 	s.countedMu.Lock()
 	defer s.countedMu.Unlock()
-	for _, job := range message.JobStartedMessages {
-		if job == nil {
-			continue
-		}
-		if r, ok := s.counted[job.RunnerName]; ok {
+	for _, name := range names {
+		if r, ok := s.counted[name]; ok {
 			r.busy = true
 			s.breaker.tookJob()
 		}
@@ -205,13 +204,9 @@ func (s *Scaler) stopIdle(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-func (s *Scaler) acquire(ctx context.Context, message *scaleset.RunnerScaleSetMessage) error {
-	if len(message.JobAvailableMessages) == 0 {
+func (s *Scaler) acquire(ctx context.Context, requestIDs []int64) error {
+	if len(requestIDs) == 0 {
 		return nil
-	}
-	requestIDs := make([]int64, 0, len(message.JobAvailableMessages))
-	for _, job := range message.JobAvailableMessages {
-		requestIDs = append(requestIDs, job.RunnerRequestID)
 	}
 	if _, err := s.config.Jobs.AcquireJobs(ctx, requestIDs); err != nil {
 		return fmt.Errorf("acquire jobs: %w", err)
@@ -247,18 +242,18 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 }
 
 func (s *Scaler) launch(ctx context.Context, name string) (<-chan struct{}, error) {
-	config, err := s.config.Configs.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name}, s.config.ScaleSetID)
+	config, err := s.config.Configs.JITConfig(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("generate the JIT configuration: %w", err)
 	}
-	if config == nil || config.EncodedJITConfig == "" {
+	if config == "" {
 		return nil, errors.New("generate the JIT configuration: the service returned none")
 	}
 	exited, err := s.config.Runtime.Run(ctx, runner.Request{
 		Name:      name,
 		Class:     s.config.Class,
 		Image:     s.config.Image,
-		JITConfig: config.EncodedJITConfig,
+		JITConfig: config,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("run the container: %w", err)
