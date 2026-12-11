@@ -111,3 +111,20 @@ var errBroken = errors.New("broken source")
 type errorReader struct{}
 
 func (errorReader) Read([]byte) (int, error) { return 0, errBroken }
+
+func TestIDIsTheSuffixOfTheName(t *testing.T) {
+	random := bytes.NewReader([]byte{0xde, 0xad, 0xbe, 0xef})
+	name, err := runner.NewName("canary-host", "medium", random)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.ID(name); got != "deadbeef" {
+		t.Fatalf("ID(%q) = %q, want deadbeef", name, got)
+	}
+}
+
+func TestIDOfANameWithoutADashIsTheName(t *testing.T) {
+	if got := runner.ID("leftover"); got != "leftover" {
+		t.Fatalf("ID = %q, want leftover", got)
+	}
+}

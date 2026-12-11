@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -97,7 +98,7 @@ func writeConfig(t *testing.T, tokenPath string, classes map[string]int, machine
 	content, err := json.Marshal(map[string]any{
 		"organization_url":     organization,
 		"runner_group":         scaleset.DefaultRunnerGroup,
-		"host":                 "invented-host",
+		"host":                 "canary-host",
 		"architecture":         "ARM64",
 		"image":                runnerImage,
 		"classes":              classes,
@@ -126,6 +127,7 @@ type fakeSession struct {
 	closes     *atomic.Int64
 	closeError atomic.Value // context error at Close
 	closedCtx  chan error
+	closeErr   error
 }
 
 func (s *fakeSession) GetMessage(context.Context, int, int) (*scaleset.RunnerScaleSetMessage, error) {
@@ -141,7 +143,7 @@ func (s *fakeSession) Session() scaleset.RunnerScaleSetSession {
 func (s *fakeSession) Close(ctx context.Context) error {
 	s.closedCtx <- ctx.Err()
 	s.closes.Add(1)
-	return nil
+	return s.closeErr
 }
 
 type fakeClient struct {
@@ -152,6 +154,8 @@ type fakeClient struct {
 	closes   atomic.Int64
 	// sessionError fails MessageSessionClient for that scale set ID.
 	sessionError map[int]error
+	// closeError fails the Close of every session.
+	closeError error
 }
 
 func (c *fakeClient) GetRunnerGroupByName(context.Context, string) (*scaleset.RunnerGroup, error) {
@@ -161,7 +165,7 @@ func (c *fakeClient) GetRunnerScaleSet(context.Context, int, string) (*scaleset.
 	return nil, nil
 }
 func (c *fakeClient) CreateRunnerScaleSet(_ context.Context, set *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
-	name := strings.TrimPrefix(set.Name, "invented-host-")
+	name := strings.TrimPrefix(set.Name, "canary-host-")
 	return &scaleset.RunnerScaleSet{ID: scaleSetIDs[runner.ClassName(name)], Name: set.Name}, nil
 }
 func (c *fakeClient) UpdateRunnerScaleSet(context.Context, int, *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
@@ -173,7 +177,7 @@ func (c *fakeClient) MessageSessionClient(_ context.Context, id int, owner strin
 	if err := c.sessionError[id]; err != nil {
 		return nil, err
 	}
-	s := &fakeSession{scaleSetID: id, owner: owner, closes: &c.closes, closedCtx: make(chan error, 4)}
+	s := &fakeSession{scaleSetID: id, owner: owner, closes: &c.closes, closedCtx: make(chan error, 4), closeErr: c.closeError}
 	c.sessions[id] = s
 	return s, nil
 }
@@ -291,7 +295,7 @@ func (h *harness) listener(id int) *fakeListener {
 func TestTwoClasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(credentials.Key{})
-		h.existing["small"] = []string{"invented-host-small-aaaaaaaa"}
+		h.existing["small"] = []string{"canary-host-small-aaaaaaaa"}
 		path := writeConfig(t, writeToken(t), map[string]int{"small": 2, "medium": 3}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
@@ -309,7 +313,7 @@ func TestTwoClasses(t *testing.T) {
 			t.Error("a listener runs for a class the host does not serve")
 		}
 		for id, session := range h.client.sessions {
-			if session.owner != "invented-host" {
+			if session.owner != "canary-host" {
 				t.Errorf("session of scale set %d has owner %q, want the host", id, session.owner)
 			}
 		}
@@ -325,7 +329,7 @@ func TestTwoClasses(t *testing.T) {
 		if h.podman.path != "/opt/invented/podman" || !slices.Equal(h.podman.env, []string{"PATH=/invented"}) {
 			t.Errorf("podman built with %q %q", h.podman.path, h.podman.env)
 		}
-		if waited := h.podman.Waited(); !slices.Equal(waited, []string{"invented-host-small-aaaaaaaa"}) {
+		if waited := h.podman.Waited(); !slices.Equal(waited, []string{"canary-host-small-aaaaaaaa"}) {
 			t.Errorf("adopted %q, want the container of the previous run", waited)
 		}
 		listed := h.podman.Listed()
@@ -554,8 +558,15 @@ func TestLogsHoldNoSecret(t *testing.T) {
 			t.Fatal("no runner started with the JIT configuration: the test proves nothing")
 		}
 		logs := stderr.String()
-		if !strings.Contains(logs, "runner started") {
-			t.Fatalf("logs lack the runner start: %q", logs)
+		started := linesWithEvent(logLines(t, logs), "runner.started")
+		if len(started) != 1 {
+			t.Fatalf("%d runner.started lines, want 1: %q", len(started), logs)
+		}
+		if got, want := attributesOf(started[0])["runner.id"], runner.ID(h.podman.Requests()[0].Name); got != want {
+			t.Errorf("runner.id = %v, want %q, the suffix of the name the runtime received", got, want)
+		}
+		if strings.Contains(logs, "canary-host") {
+			t.Errorf("logs hold the host label: %q", logs)
 		}
 		for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
 			if !json.Valid([]byte(line)) {
@@ -578,7 +589,7 @@ func TestAClassIssuesTheConfigurationsOfItsScaleSetAndRepairsItsStorage(t *testi
 	key := fetchedKey(t, token)
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(key)
-		h.behaviour[11] = func(ctx context.Context, scaler listener.Scaler) error {
+		h.behaviour[12] = func(ctx context.Context, scaler listener.Scaler) error {
 			message := &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 3}}
 			if err := scaler.Scale(ctx, message); err != nil {
 				return err
@@ -586,7 +597,7 @@ func TestAClassIssuesTheConfigurationsOfItsScaleSetAndRepairsItsStorage(t *testi
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 3}, "")
+		path := writeConfig(t, writeToken(t), map[string]int{"medium": 3}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{}) }()
@@ -599,20 +610,23 @@ func TestAClassIssuesTheConfigurationsOfItsScaleSetAndRepairsItsStorage(t *testi
 			t.Fatal(err)
 		}
 
-		if got := h.client.ScaleSetIDs(); !slices.Equal(got, []int{11, 11, 11}) {
-			t.Errorf("JIT configuration scale set IDs = %v, want [11 11 11]", got)
+		if got := h.client.ScaleSetIDs(); !slices.Equal(got, []int{12, 12, 12}) {
+			t.Errorf("JIT configuration scale set IDs = %v, want [12 12 12]", got)
 		}
 		if got := h.podman.Images(); !slices.Equal(got, []string{runnerImage}) {
 			t.Errorf("repaired images = %q, want [%s]", got, runnerImage)
 		}
+		if got := h.podman.Classes(); !slices.Equal(got, []runner.ClassName{"medium"}) {
+			t.Errorf("repaired classes = %q, want [medium]", got)
+		}
 	})
 }
 
-// logLines decodes each line of a run's log.
+// logLines decodes each line of a run's log. An empty log has no line.
 func logLines(t *testing.T, logs string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
-	for _, text := range strings.Split(strings.TrimSpace(logs), "\n") {
+	for text := range strings.Lines(logs) {
 		var line map[string]any
 		if err := json.Unmarshal([]byte(text), &line); err != nil {
 			t.Fatalf("log line %q is not JSON: %v", text, err)
@@ -620,6 +634,23 @@ func logLines(t *testing.T, logs string) []map[string]any {
 		lines = append(lines, line)
 	}
 	return lines
+}
+
+// linesWithEvent returns the lines of the event, in order.
+func linesWithEvent(lines []map[string]any, event string) []map[string]any {
+	var found []map[string]any
+	for _, line := range lines {
+		if line["event_name"] == event {
+			found = append(found, line)
+		}
+	}
+	return found
+}
+
+// attributesOf returns the attributes of a line.
+func attributesOf(line map[string]any) map[string]any {
+	attributes, _ := line["attributes"].(map[string]any)
+	return attributes
 }
 
 // lineWithBody returns the first line whose body is body.
@@ -655,9 +686,17 @@ func TestRunWritesTheLogDataModelForItsOwnLinesAndTheListeners(t *testing.T) {
 		}
 
 		lines := logLines(t, stderr.String())
-		serving := lineWithBody(t, lines, "serving the scale set")
+		servings := linesWithEvent(lines, "scaleset.serving")
+		if len(servings) != 1 {
+			t.Fatalf("%d scaleset.serving lines, want 1", len(servings))
+		}
+		serving := servings[0]
 		if serving["severity_text"] != "INFO" || serving["severity_number"] != float64(9) {
 			t.Errorf("severity = %v %v, want INFO 9", serving["severity_text"], serving["severity_number"])
+		}
+		wantServing := map[string]any{"runner.class": "small", "runner.scale_set.id": float64(11), "runner.scale_set.max_runners": float64(1)}
+		if got := attributesOf(serving); !maps.Equal(got, wantServing) {
+			t.Errorf("scaleset.serving attributes = %v, want %v", got, wantServing)
 		}
 		resource, _ := serving["resource"].(map[string]any)
 		want := map[string]any{"service.name": "action-runner-scaler", "service.version": "1.2.3", "deployment.environment.name": "development", "process.pid": float64(processID)}
@@ -672,6 +711,76 @@ func TestRunWritesTheLogDataModelForItsOwnLinesAndTheListeners(t *testing.T) {
 		}
 		if attributes, _ := message["attributes"].(map[string]any); attributes["listener.lastMessageID"] != float64(5) {
 			t.Errorf("listener attributes = %v, want listener.lastMessageID 5", message["attributes"])
+		}
+	})
+}
+
+func TestRunLogsItsStartWithTheClassCountAndItsStopOnACancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(credentials.Key{})
+		path := writeConfig(t, writeToken(t), map[string]int{"small": 1, "medium": 1}, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		var stderr bytes.Buffer
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &stderr) }()
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		lines := logLines(t, stderr.String())
+		started := linesWithEvent(lines, "scaler.started")
+		if len(started) != 1 || started[0]["severity_text"] != "INFO" || !maps.Equal(attributesOf(started[0]), map[string]any{"runner.class.count": float64(2)}) {
+			t.Errorf("scaler.started lines = %v, want one INFO line with runner.class.count 2", started)
+		}
+		stopped := linesWithEvent(lines, "scaler.stopped")
+		if len(stopped) != 1 || stopped[0]["severity_text"] != "INFO" || stopped[0]["attributes"] != nil {
+			t.Errorf("scaler.stopped lines = %v, want one INFO line with no attribute", stopped)
+		}
+		if lines[len(lines)-1]["event_name"] != "scaler.stopped" {
+			t.Errorf("last line = %v, want scaler.stopped", lines[len(lines)-1])
+		}
+	})
+}
+
+func TestAFailedRunWritesNoStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(credentials.Key{})
+		h.client.sessionError[11] = errors.New("invented session failure")
+		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		var stderr bytes.Buffer
+		if err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &stderr); err == nil {
+			t.Fatal("Run = nil, want the session error")
+		}
+		if got := linesWithEvent(logLines(t, stderr.String()), "scaler.stopped"); len(got) != 0 {
+			t.Errorf("a failed run wrote %v", got)
+		}
+	})
+}
+
+func TestASessionCloseFailureIsLoggedWithTheClass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(credentials.Key{})
+		h.client.closeError = errors.New("invented close failure")
+		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		var stderr bytes.Buffer
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &stderr) }()
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		failed := linesWithEvent(logLines(t, stderr.String()), "session.close.failed")
+		if len(failed) != 1 {
+			t.Fatalf("%d session.close.failed lines, want 1: %s", len(failed), stderr.String())
+		}
+		attributes := attributesOf(failed[0])
+		if failed[0]["severity_text"] != "ERROR" || attributes["runner.class"] != "small" || attributes["error"] != "invented close failure" {
+			t.Errorf("session.close.failed = %v, want ERROR with the class and the error", failed[0])
 		}
 	})
 }

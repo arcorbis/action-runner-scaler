@@ -3,17 +3,16 @@ package scaler_test
 import (
 	"context"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler/scalertest"
 )
-
-const pausedMessage = "class paused after repeated early exits"
 
 // fakeClock is the clock of the crash-loop breaker.
 type fakeClock struct {
@@ -59,21 +58,16 @@ func (r *rig) exit(runs ...int) {
 }
 
 func (r *rig) pauseCount() int {
-	return strings.Count(r.logs.String(), pausedMessage)
+	return len(r.logs.Events("runner.class.paused"))
 }
 
-func (r *rig) lastPause(t *testing.T) string {
+func (r *rig) lastPause(t *testing.T) loggingtest.Record {
 	t.Helper()
-	var last string
-	for _, line := range strings.Split(r.logs.String(), "\n") {
-		if strings.Contains(line, pausedMessage) {
-			last = line
-		}
-	}
-	if last == "" {
+	pauses := r.logs.Events("runner.class.paused")
+	if len(pauses) == 0 {
 		t.Fatal("no pause logged")
 	}
-	return last
+	return pauses[len(pauses)-1]
 }
 
 func TestThreeEarlyExitsPauseTheClassAndRepairTheRuntime(t *testing.T) {
@@ -89,12 +83,12 @@ func TestThreeEarlyExitsPauseTheClassAndRepairTheRuntime(t *testing.T) {
 		if got := repairer.Images(); !slices.Equal(got, []string{testImage}) {
 			t.Fatalf("repaired images = %v, want [%s]", got, testImage)
 		}
-		line := r.lastPause(t)
-		for _, want := range []string{"level=ERROR", "class=small", "count=3", "pause=1m0s"} {
-			if !strings.Contains(line, want) {
-				t.Errorf("pause record %q lacks %q", line, want)
-			}
+		if got := repairer.Classes(); !slices.Equal(got, []runner.ClassName{"small"}) {
+			t.Fatalf("repaired classes = %v, want [small]", got)
 		}
+		r.logs.CheckAll(t, testHost)
+		last := r.runnerName(t, 2)
+		checkAttributes(t, r.lastPause(t), map[string]any{"runner.id": last[len(last)-8:], "runner.class": "small", "runner.early_exits": int64(3), "runner.pause.duration": 60.0})
 
 		if err := r.scale(t, message(3)); err != nil {
 			t.Fatal(err)
@@ -220,9 +214,7 @@ func TestThePauseDoublesAtEachNewPauseAndStopsAtThirtyMinutes(t *testing.T) {
 			if got := r.pauseCount(); got != i+1 {
 				t.Fatalf("pauses = %d, want %d", got, i+1)
 			}
-			if line := r.lastPause(t); !strings.Contains(line, "pause="+pause.String()) {
-				t.Fatalf("pause %d: record %q, want pause=%s", i+1, line, pause)
-			}
+			checkAttributes(t, r.lastPause(t), map[string]any{"runner.pause.duration": pause.Seconds()})
 			if got := len(repairer.Images()); got != i+1 {
 				t.Fatalf("pause %d: %d repairs, want %d", i+1, got, i+1)
 			}
@@ -244,9 +236,7 @@ func TestARunnerThatTookAJobResetsTheBackoff(t *testing.T) {
 		next := pauseAgain(t, r, 0, 3)
 		clock.Advance(time.Minute)
 		next = pauseAgain(t, r, next, 1)
-		if line := r.lastPause(t); !strings.Contains(line, "pause=2m0s") {
-			t.Fatalf("second pause record %q, want pause=2m0s", line)
-		}
+		checkAttributes(t, r.lastPause(t), map[string]any{"runner.pause.duration": 120.0})
 		clock.Advance(2 * time.Minute)
 		if err := r.scale(t, message(2)); err != nil {
 			t.Fatal(err)
@@ -262,9 +252,7 @@ func TestARunnerThatTookAJobResetsTheBackoff(t *testing.T) {
 		if r.pauseCount() != 3 {
 			t.Fatalf("pauses = %d, want 3", r.pauseCount())
 		}
-		if line := r.lastPause(t); !strings.Contains(line, "pause=1m0s") {
-			t.Fatalf("pause after a job: %q, want pause=1m0s", line)
-		}
+		checkAttributes(t, r.lastPause(t), map[string]any{"runner.pause.duration": 60.0})
 	})
 }
 
@@ -337,8 +325,6 @@ func TestExitsDuringAPauseDoNotStartANewPause(t *testing.T) {
 		if got := len(repairer.Images()); got != 1 {
 			t.Fatalf("%d repairs, want 1", got)
 		}
-		if line := r.lastPause(t); !strings.Contains(line, "pause=1m0s") {
-			t.Fatalf("pause record %q, want pause=1m0s", line)
-		}
+		checkAttributes(t, r.lastPause(t), map[string]any{"runner.pause.duration": 60.0})
 	})
 }

@@ -1,0 +1,30 @@
+package logging
+
+import "log/slog"
+
+// The events of the catalogue of arcorbis/homelab-infra#65.
+const (
+	EventScalerStarted         = "scaler.started"
+	EventScalerStopped         = "scaler.stopped"
+	EventScaleSetServing       = "scaleset.serving"
+	EventSessionCloseFailed    = "session.close.failed"
+	EventListenerMessage       = "listener.message"
+	EventRunnerStarted         = "runner.started"
+	EventRunnerAdopted         = "runner.adopted"
+	EventRunnerContainerExited = "runner.container.exited"
+	EventRunnerExited          = "runner.exited"
+	EventRunnerStopped         = "runner.stopped"
+	EventRunnerClassPaused     = "runner.class.paused"
+	EventRepairStepDone        = "repair.step.done"
+	EventRepairStepFailed      = "repair.step.failed"
+	EventMachineStarted        = "machine.started"
+	EventMachineKept           = "machine.kept"
+	EventMachineStopped        = "machine.stopped"
+	EventMachineListFailed     = "machine.list.failed"
+	EventMachineStopFailed     = "machine.stop.failed"
+)
+
+// Event returns the attribute that names the event of a record.
+func Event(name string) slog.Attr {
+	return slog.String(eventNameKey, name)
+}

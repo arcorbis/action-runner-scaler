@@ -1,7 +1,6 @@
 package podman_test
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -9,10 +8,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
@@ -30,30 +29,13 @@ func TestMain(m *testing.M) {
 	podmantest.Main(m)
 }
 
-type syncBuffer struct {
-	mu     sync.Mutex
-	buffer bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buffer.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buffer.String()
-}
-
 type rig struct {
 	runtime *podman.Runtime
 	base    []string
 	record  string
 	gate    string
 	done    string
-	logs    *syncBuffer
+	logs    *loggingtest.Recorder
 }
 
 // newRig returns a runtime whose podman is the fake. Each pair of extra holds a variable of the fake's environment.
@@ -64,7 +46,7 @@ func newRig(t *testing.T, extra ...string) *rig {
 		record: filepath.Join(directory, "record"),
 		gate:   filepath.Join(directory, "gate"),
 		done:   filepath.Join(directory, "done"),
-		logs:   &syncBuffer{},
+		logs:   loggingtest.New(),
 	}
 	r.base = []string{
 		"PATH=/usr/bin",
@@ -82,7 +64,7 @@ func newRig(t *testing.T, extra ...string) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.runtime.Logger = slog.New(slog.NewTextHandler(r.logs, nil))
+	r.runtime.Logger = r.logs.Logger()
 	return r
 }
 
@@ -267,28 +249,41 @@ func TestRunIsNotBoundToItsContext(t *testing.T) {
 	if _, err := os.Stat(r.done); err != nil {
 		t.Fatalf("the container did not outlive its context: %v", err)
 	}
-	if logs := r.logs.String(); !strings.Contains(logs, "exit_code=0") {
-		t.Fatalf("logs = %q, want exit_code=0", logs)
+	exitedRecord := r.containerExit(t)
+	if exitedRecord.Level != slog.LevelInfo || exitedRecord.Attributes["process.exit.code"].Any() != int64(0) {
+		t.Fatalf("exit record = %v, want INFO with code 0", exitedRecord)
 	}
 }
 
-func TestRunLogsTheExitCodeWithTheRunnerName(t *testing.T) {
+func TestRunLogsANonZeroExitCodeAtWarnWithTheRunnerID(t *testing.T) {
 	r := newRig(t)
-	r.runtime = withEnvironment(t, r, podmantest.Exit+"=3")
+	r.runtime = withEnvironment(t, r, podmantest.Exit+"=127")
 	exited, err := r.runtime.Run(context.Background(), runRequest(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	awaitClosed(t, exited)
-	logs := r.logs.String()
-	for _, want := range []string{"name=" + testRunner + " ", "exit_code=3"} {
-		if !strings.Contains(logs, want) {
-			t.Fatalf("logs = %q, want %q", logs, want)
-		}
+	r.logs.CheckAll(t, testRunner, sentinel)
+	record := r.containerExit(t)
+	if record.Level != slog.LevelWarn {
+		t.Errorf("level = %s, want WARN for a non-zero code", record.Level)
 	}
-	if strings.Contains(logs, sentinel) {
-		t.Fatalf("logs hold the JIT value: %q", logs)
+	if got := record.Attributes["process.exit.code"].Any(); got != int64(127) {
+		t.Errorf("process.exit.code = %v, want 127", got)
 	}
+	if got := record.Attributes["runner.id"].String(); got != "abcdef012345" {
+		t.Errorf("runner.id = %q, want the suffix of the name", got)
+	}
+}
+
+// containerExit returns the one container exit record.
+func (r *rig) containerExit(t *testing.T) loggingtest.Record {
+	t.Helper()
+	records := r.logs.Events("runner.container.exited")
+	if len(records) != 1 {
+		t.Fatalf("%d container exit records, want 1:\n%s", len(records), r.logs)
+	}
+	return records[0]
 }
 
 func TestRunDiscardsTheOutput(t *testing.T) {
