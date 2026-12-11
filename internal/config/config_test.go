@@ -29,7 +29,16 @@ const validFile = `{
     "machine": "example-machine",
     "machine_idle_delay": "10m"
   },
-  "runner_idle_delay": "30s"
+  "runner_idle_delay": "30s",
+  "macos": {
+    "max_runners": 1,
+    "tart_path": "/opt/example/bin/tart",
+    "ssh_path": "/usr/bin/ssh",
+    "ssh_key_path": "/etc/example/runner-key",
+    "image": "example-runner-macos-1.0",
+    "guest_user": "runner",
+    "boot_timeout": "2m"
+  }
 }`
 
 // document returns the valid file as a generic tree.
@@ -101,6 +110,15 @@ func TestLoadReadsEveryField(t *testing.T) {
 			MachineIdleDelay: 10 * time.Minute,
 		},
 		RunnerIdleDelay: 30 * time.Second,
+		MacOS: &config.MacOS{
+			MaxRunners:  1,
+			TartPath:    "/opt/example/bin/tart",
+			SSHPath:     "/usr/bin/ssh",
+			SSHKeyPath:  "/etc/example/runner-key",
+			Image:       "example-runner-macos-1.0",
+			GuestUser:   "runner",
+			BootTimeout: 2 * time.Minute,
+		},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Load = %+v, want %+v", got, want)
@@ -133,8 +151,36 @@ func TestLoadWithoutMachineLeavesItEmpty(t *testing.T) {
 	}
 }
 
+func TestLoadWithoutMacOSHasNoMacOSBackend(t *testing.T) {
+	tree := document(t)
+	delete(tree, "macos")
+	got, err := loadString(t, encode(t, tree))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.MacOS != nil {
+		t.Fatalf("MacOS = %+v, want none", got.MacOS)
+	}
+}
+
+func TestLoadAcceptsTheBoundsOfTheMacOSBackend(t *testing.T) {
+	for _, c := range []struct {
+		field string
+		value any
+	}{
+		{"max_runners", 2}, {"boot_timeout", "30s"}, {"boot_timeout", "10m"},
+		{"guest_user", "a" + strings.Repeat("b", 31)}, {"guest_user", "ci_runner-2"}, {"image", "Runner_Image.v2-1"},
+	} {
+		tree := document(t)
+		tree["macos"].(map[string]any)[c.field] = c.value
+		if _, err := loadString(t, encode(t, tree)); err != nil {
+			t.Errorf("Load with macos.%s %v: %v", c.field, c.value, err)
+		}
+	}
+}
+
 func TestLoadRefusesUnknownFields(t *testing.T) {
-	for _, path := range []string{"extra", "github_app.extra", "bitwarden.extra", "podman.extra"} {
+	for _, path := range []string{"extra", "github_app.extra", "bitwarden.extra", "podman.extra", "macos.extra"} {
 		t.Run(path, func(t *testing.T) {
 			tree := document(t)
 			object, key := at(t, tree, path)
@@ -153,7 +199,8 @@ func TestLoadRefusesAMissingRequiredField(t *testing.T) {
 		"github_app", "github_app.client_id", "github_app.installation_id",
 		"bitwarden", "bitwarden.secret_id", "bitwarden.bws_path",
 		"bootstrap_token_path", "podman", "podman.path", "podman.environment",
-		"runner_idle_delay",
+		"runner_idle_delay", "macos.max_runners", "macos.tart_path", "macos.ssh_path", "macos.ssh_key_path",
+		"macos.image", "macos.guest_user", "macos.boot_timeout",
 	}
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
@@ -172,7 +219,8 @@ func TestLoadRefusesAnEmptyRequiredField(t *testing.T) {
 	paths := []string{
 		"organization_url", "runner_group", "host", "architecture", "image",
 		"github_app.client_id", "bitwarden.secret_id", "bitwarden.bws_path",
-		"bootstrap_token_path", "podman.path", "runner_idle_delay",
+		"bootstrap_token_path", "podman.path", "runner_idle_delay", "macos.tart_path", "macos.ssh_path",
+		"macos.ssh_key_path", "macos.image", "macos.guest_user", "macos.boot_timeout",
 	}
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
@@ -221,6 +269,22 @@ func TestLoadRefusesAnInvalidValue(t *testing.T) {
 		{"environment entry without a name", "podman.environment", []any{"=value"}, "environment"},
 		{"environment entry without equal sign", "podman.environment", []any{"PATH"}, "environment"},
 		{"runner group not a string", "runner_group", 3, "runner_group"},
+		{"three macOS runners", "macos.max_runners", 3, "max_runners"},
+		{"zero macOS runners", "macos.max_runners", 0, "max_runners"},
+		{"relative tart path", "macos.tart_path", "bin/tart", "tart_path"},
+		{"relative ssh path", "macos.ssh_path", "ssh", "ssh_path"},
+		{"relative ssh key path", "macos.ssh_key_path", "keys/runner", "ssh_key_path"},
+		{"vm image with a slash", "macos.image", "ghcr.io/example/macos", "macos.image"},
+		{"vm image with a space", "macos.image", "runner image", "macos.image"},
+		{"guest user with a capital", "macos.guest_user", "Runner", "guest_user"},
+		{"guest user starting with a digit", "macos.guest_user", "1runner", "guest_user"},
+		{"guest user too long", "macos.guest_user", "a" + strings.Repeat("b", 32), "guest_user"},
+		{"guest user with a dot", "macos.guest_user", "run.ner", "guest_user"},
+		{"zero boot timeout", "macos.boot_timeout", "0s", "boot_timeout"},
+		{"boot timeout below 30 seconds", "macos.boot_timeout", "29s", "boot_timeout"},
+		{"boot timeout above 10 minutes", "macos.boot_timeout", "10m1s", "boot_timeout"},
+		{"boot timeout with a fraction", "macos.boot_timeout", "45500ms", "boot_timeout"},
+		{"macos not an object", "macos", "yes", "macos"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

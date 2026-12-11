@@ -95,7 +95,16 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
     "machine": "example-machine",
     "machine_idle_delay": "10m"
   },
-  "runner_idle_delay": "30s"
+  "runner_idle_delay": "30s",
+  "macos": {
+    "max_runners": 2,
+    "tart_path": "/opt/example/bin/tart",
+    "ssh_path": "/usr/bin/ssh",
+    "ssh_key_path": "/etc/example/runner-key",
+    "image": "example-runner-macos",
+    "guest_user": "runner",
+    "boot_timeout": "3m"
+  }
 }
 ```
 
@@ -109,6 +118,12 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `bitwarden.secret_id` | a UUID |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required |
+| `macos` | optional; when set, the host serves the `macos` class in tart VMs and every field below is required |
+| `macos.max_runners` | 1 or 2, the number of macOS VMs that Apple's licence allows at once on one Mac |
+| `macos.image` | the name of a local tart VM, cloned for each runner: letters, digits, `.`, `_` and `-` |
+| `macos.guest_user` | the macOS short user name that SSH logs in as |
+| `macos.ssh_key_path` | the private key that SSH presents to the VM |
+| `macos.boot_timeout` | whole seconds from `30s` to `10m`, the wait for the address of a booting VM |
 
 Each runner container has these limits. The work directory and `/tmp` live on the container disk and go away with the container. `/dev/shm` counts against the memory limit.
 
