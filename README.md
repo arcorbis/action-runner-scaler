@@ -6,6 +6,8 @@ Podman starts `/home/runner/bin/Runner.Listener run`. The runner reads its JIT c
 
 A host whose configuration has a `macos` object also serves the scale set `<host>-macos`. Each of its runners runs in a VM that tart clones from `macos.image`, boots and deletes once the runner exits. The runner starts over SSH and reads its JIT configuration from standard input. tart and ssh run with `HOME` alone in their environment, since tart keeps its VMs under the home directory. A VM does not keep the Podman machine up, and a pause of the `macos` class repairs nothing.
 
+[Architecture](docs/architecture.md): the runtime, the life of a job and the packages.
+
 ## Install
 
 Each release carries binaries for `darwin/arm64`, `linux/arm64`, and `linux/amd64`. It also carries a `SHA256SUMS` file and a build provenance attestation for the binaries.
