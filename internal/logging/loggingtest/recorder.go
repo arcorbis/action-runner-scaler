@@ -20,6 +20,8 @@ type Record struct {
 	// Event is the value of the top-level event_name attribute, or empty.
 	Event      string
 	Attributes map[string]slog.Value
+	// Resource holds the resource of a parsed line; a recorded record has none.
+	Resource map[string]slog.Value
 }
 
 // Recorder is a slog.Handler that keeps every record of its logger and of the loggers derived from it.

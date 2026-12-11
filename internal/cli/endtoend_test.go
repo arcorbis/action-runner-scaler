@@ -3,7 +3,10 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,10 +22,13 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/cli"
 	"github.com/arcorbis/action-runner-scaler/internal/credentials"
 	"github.com/arcorbis/action-runner-scaler/internal/github"
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
+	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler/scalertest"
 )
 
@@ -31,7 +37,16 @@ const (
 	machineDelay  = 10 * time.Minute
 	requestID     = int64(7001)
 	runnerPattern = `^canary-host-small-[0-9a-f]{8}$`
+	// messageCanary is planted in the text of the errors of a run.
+	messageCanary = "canary-message"
+	// homeCanary is a directory above the bootstrap token.
+	homeCanary = "/home/canary"
+	// laterThanTheFirstPause is a wait past the first pause of a class.
+	laterThanTheFirstPause = 2 * time.Minute
 )
+
+// canaries are the planted values that no line of a log may hold.
+var canaries = []string{jitSentinel, tokenSentinel, keyBody, hostLabel, homeCanary, messageCanary}
 
 // scriptedSession serves the messages of one job to the real listener, then blocks like an idle long poll.
 type scriptedSession struct {
@@ -170,7 +185,7 @@ func (s *scriptedSession) snapshot() (polls [][2]int, acked []int, acquired [][]
 // scriptedClient is the scale set service: it creates scale sets, issues JIT configurations and opens the one session.
 type scriptedClient struct {
 	*fakeClient
-	session *scriptedSession
+	session github.Session
 }
 
 func (c scriptedClient) MessageSessionClient(context.Context, int, string) (github.Session, error) {
@@ -355,12 +370,190 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		if session.closed != 1 {
 			t.Errorf("session closed %d times, want 1", session.closed)
 		}
-		for _, secret := range []string{jitSentinel, tokenSentinel, keyBody} {
-			if strings.Contains(stderr.String(), secret) {
-				t.Errorf("the log holds %q", secret)
+		loggingtest.CheckLines(t, logs.String(), canaries...)
+	})
+}
+
+// channelSession serves each message the test sends to one poll, and blocks like an idle long poll in between.
+type channelSession struct {
+	messages chan *scaleset.RunnerScaleSetMessage
+}
+
+func (s channelSession) Session() scaleset.RunnerScaleSetSession {
+	return scaleset.RunnerScaleSetSession{SessionID: uuid.New(), Statistics: &scaleset.RunnerScaleSetStatistic{}}
+}
+
+func (s channelSession) GetMessage(ctx context.Context, _, _ int) (*scaleset.RunnerScaleSetMessage, error) {
+	select {
+	case message := <-s.messages:
+		return message, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (channelSession) DeleteMessage(context.Context, int) error { return nil }
+
+func (channelSession) AcquireJobs(_ context.Context, requestIDs []int64) ([]int64, error) {
+	return requestIDs, nil
+}
+
+func (channelSession) Close(context.Context) error { return nil }
+
+// repairingPodman runs no container, and repairs with the real runtime over the fake podman binary, which fails
+// every command with an output that holds messageCanary.
+type repairingPodman struct {
+	*runnertest.Runtime
+	*podmantest.Commands
+	scaler.Repairer
+}
+
+// logDependencies returns the dependencies of a run over the session and the runtime of fake, whose repairer it
+// builds over the test binary as podman.
+func logDependencies(session github.Session, fake *repairingPodman) cli.Dependencies {
+	client := scriptedClient{newFakeClient(), session}
+	return cli.Dependencies{
+		NewClient: func(scaleset.ClientWithGitHubAppConfig) (github.Client, error) { return client, nil },
+		NewListener: func(session github.Session, config listener.Config) (github.Listener, error) {
+			return listener.New(session, config)
+		},
+		NewPodman: func(_ string, _ []string, logger *slog.Logger) (cli.Podman, error) {
+			binary, err := os.Executable()
+			if err != nil {
+				return nil, err
 			}
+			real, err := podman.New(binary, []string{
+				podmantest.Switch + "=1",
+				podmantest.Stderr + "=storage " + messageCanary,
+				podmantest.Exit + "=125",
+			})
+			if err != nil {
+				return nil, err
+			}
+			real.Logger = logger
+			fake.Repairer = real
+			return fake, nil
+		},
+		FetchKey: func(context.Context, string, credentials.Token, string) (credentials.Key, error) {
+			return credentials.Key{}, nil
+		},
+		LoadToken: credentials.LoadToken,
+		LookupEnv: func(string) (string, bool) { return "", false },
+		Getpid:    func() int { return 4242 },
+		Version:   "1.2.3",
+	}
+}
+
+// TestTheLogOfARunHoldsOnlyLinesOfTheStandard runs one job after three early exits that pause the class and a repair
+// that fails, then checks every line of the log against the data model and the catalogue.
+func TestTheLogOfARunHoldsOnlyLinesOfTheStandard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		session := channelSession{messages: make(chan *scaleset.RunnerScaleSetMessage)}
+		fake := &repairingPodman{Runtime: &runnertest.Runtime{}, Commands: &podmantest.Commands{State: podmantest.Stopped}}
+		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, machineName)
+		ctx, cancel := context.WithCancel(context.Background())
+		var stderr bytes.Buffer
+		logs := &syncWriter{target: &stderr}
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, logDependencies(session, fake), logs) }()
+		synctest.Wait()
+
+		messageID := 0
+		send := func(assigned int, edit func(*scaleset.RunnerScaleSetMessage)) {
+			messageID++
+			message := &scaleset.RunnerScaleSetMessage{MessageID: messageID, Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: assigned}}
+			if edit != nil {
+				edit(message)
+			}
+			session.messages <- message
+			synctest.Wait()
+		}
+		send(1, func(m *scaleset.RunnerScaleSetMessage) {
+			m.JobAvailableMessages = []*scaleset.JobAvailable{{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: requestID}}}
+		})
+		// Each runner exits before it takes a job: the third exit pauses the class, which starts nothing until the pause ends.
+		for n := range 3 {
+			fake.Exit(n)
+			synctest.Wait()
+			send(1, nil)
+		}
+		if got := len(fake.Requests()); got != 3 {
+			t.Fatalf("%d runners started before the end of the pause, want 3", got)
+		}
+		time.Sleep(laterThanTheFirstPause)
+		send(1, nil)
+		requests := fake.Requests()
+		if len(requests) != 4 {
+			t.Fatalf("%d runners started after the pause, want 4", len(requests))
+		}
+		send(1, func(m *scaleset.RunnerScaleSetMessage) {
+			m.JobStartedMessages = []*scaleset.JobStarted{{RunnerName: requests[3].Name, JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: requestID}}}
+		})
+		fake.Exit(3)
+		synctest.Wait()
+		send(0, func(m *scaleset.RunnerScaleSetMessage) {
+			m.JobCompletedMessages = []*scaleset.JobCompleted{{Result: "succeeded", JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: requestID}}}
+		})
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run = %v, want nil", err)
+		}
+
+		records := loggingtest.CheckLines(t, logs.String(), canaries...)
+		if failed := eventsOf(records, logging.EventRepairStepFailed); len(failed) != 2 {
+			t.Fatalf("%d repair.step.failed lines, want 2: the repair did not run podman", len(failed))
+		}
+		if paused := eventsOf(records, logging.EventRunnerClassPaused); len(paused) != 1 {
+			t.Errorf("%d runner.class.paused lines, want 1", len(paused))
+		}
+		if first, last := records[0].Event, records[len(records)-1].Event; first != logging.EventScalerStarted || last != logging.EventScalerStopped {
+			t.Errorf("the log runs from %s to %s, want from scaler.started to scaler.stopped", first, last)
+		}
+		order := []string{logging.EventScaleSetServing, logging.EventRunnerStarted, logging.EventRunnerExited}
+		indexes := make([]int, len(order))
+		for i, event := range order {
+			indexes[i] = slices.IndexFunc(records, func(r loggingtest.Record) bool { return r.Event == event })
+		}
+		if slices.Contains(indexes, -1) || !slices.IsSorted(indexes) {
+			t.Errorf("the first lines of %v are at %v, want each present and in that order", order, indexes)
 		}
 	})
+}
+
+// TestAFailedRunEndsItsLogWithItsOnlyFatalLine fails a run after the bootstrap token is read.
+func TestAFailedRunEndsItsLogWithItsOnlyFatalLine(t *testing.T) {
+	h := newHarness(credentials.Key{})
+	token := writeToken(t)
+	h.fetchErr = fmt.Errorf("read the key with %s: %w", token, errors.New(messageCanary))
+	path := writeConfig(t, token, map[string]int{"small": 1}, "")
+	var stderr bytes.Buffer
+	if code := cli.Main(context.Background(), []string{"run", "--config", path}, h.deps, &stderr); code != 1 {
+		t.Fatalf("exit code %d, want 1", code)
+	}
+	if h.fetchCall.Load() == 0 {
+		t.Fatal("the run failed before it read the key: the test proves nothing")
+	}
+	records := loggingtest.CheckLines(t, stderr.String(), canaries...)
+	var fatal []string
+	for _, record := range records {
+		if record.Level >= logging.LevelFatal {
+			fatal = append(fatal, record.Event)
+		}
+	}
+	if last := records[len(records)-1]; !slices.Equal(fatal, []string{logging.EventScalerFailed}) || last.Event != logging.EventScalerFailed {
+		t.Errorf("FATAL lines %v, last line %s, want one scaler.failed, last", fatal, last.Event)
+	}
+}
+
+// eventsOf returns the records of the event, in order.
+func eventsOf(records []loggingtest.Record, event string) []loggingtest.Record {
+	var found []loggingtest.Record
+	for _, record := range records {
+		if record.Event == event {
+			found = append(found, record)
+		}
+	}
+	return found
 }
 
 func countContaining(values []string, part string) int {

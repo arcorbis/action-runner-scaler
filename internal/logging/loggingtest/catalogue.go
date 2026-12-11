@@ -18,6 +18,8 @@ type Want struct {
 	Attributes map[string]slog.Kind
 	// Optional are present on some records of the event.
 	Optional map[string]slog.Kind
+	// Prefix, when set, marks an event a library writes: any attribute under it is allowed, and the body is the library's.
+	Prefix string
 }
 
 // withError returns the attributes and the attributes of an error: error.type, exception.type and exception.stacktrace.
@@ -30,8 +32,9 @@ func withError(attributes map[string]slog.Kind) map[string]slog.Kind {
 // errorOptional holds the attribute that an error of a safe type adds.
 var errorOptional = map[string]slog.Kind{"exception.message": slog.KindString}
 
-// Catalogue is the event catalogue of arcorbis/homelab-infra#65, for the events the scaler writes itself.
+// Catalogue is the event catalogue of arcorbis/homelab-infra#65.
 var Catalogue = map[string]Want{
+	"listener.message":        {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn, slog.LevelError}, Prefix: "listener."},
 	"scaler.started":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class.count": slog.KindInt64}},
 	"scaler.stopped":          {Levels: []slog.Level{slog.LevelInfo}},
 	"scaler.failed":           {Levels: []slog.Level{logging.LevelFatal}, Attributes: withError(nil), Optional: errorOptional},
@@ -58,8 +61,8 @@ var Catalogue = map[string]Want{
 }
 
 // Check reports on t each way the record departs from its event in the catalogue: an unknown event, a level
-// not listed, an attribute missing, extra or of another kind, a body that holds a digit or one of the record's
-// own string values, and any of hidden in the body or in a string value.
+// not listed, an attribute missing, extra or of another kind, a body of the scaler that holds a digit or one of the
+// record's own string values, and any of hidden in the body, in a string value or in the resource.
 func (k Record) Check(t testing.TB, hidden ...string) {
 	t.Helper()
 	want, ok := Catalogue[k.Event]
@@ -84,10 +87,10 @@ func (k Record) Check(t testing.TB, hidden ...string) {
 		switch {
 		case isOptional && value.Kind() != optional:
 			t.Errorf("%s: attribute %s is a %s, want a %s", k.Event, key, value.Kind(), optional)
-		case !required && !isOptional:
+		case !required && !isOptional && (want.Prefix == "" || !strings.HasPrefix(key, want.Prefix)):
 			t.Errorf("%s: attribute %s is not in the catalogue", k.Event, key)
 		}
-		if value.Kind() == slog.KindString && value.String() != "" && strings.Contains(k.Body, value.String()) {
+		if want.Prefix == "" && value.Kind() == slog.KindString && value.String() != "" && strings.Contains(k.Body, value.String()) {
 			t.Errorf("%s: the body %q holds the value of %s", k.Event, k.Body, key)
 		}
 		for _, text := range hidden {
@@ -96,7 +99,14 @@ func (k Record) Check(t testing.TB, hidden ...string) {
 			}
 		}
 	}
-	if strings.ContainsFunc(k.Body, unicode.IsDigit) {
+	for _, key := range slices.Sorted(maps.Keys(k.Resource)) {
+		for _, text := range hidden {
+			if strings.Contains(k.Resource[key].String(), text) {
+				t.Errorf("%s: resource %s holds %q", k.Event, key, text)
+			}
+		}
+	}
+	if want.Prefix == "" && strings.ContainsFunc(k.Body, unicode.IsDigit) {
 		t.Errorf("%s: the body %q holds a number", k.Event, k.Body)
 	}
 	for _, text := range hidden {
