@@ -30,6 +30,8 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler/scalertest"
+	"github.com/arcorbis/action-runner-scaler/internal/tart"
+	"github.com/arcorbis/action-runner-scaler/internal/tart/tarttest"
 )
 
 const (
@@ -582,4 +584,140 @@ func (w *syncWriter) String() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.target.String()
+}
+
+// sessionsByScaleSet opens the session of each scale set ID.
+type sessionsByScaleSet struct {
+	*fakeClient
+	sessions map[int]github.Session
+}
+
+func (c sessionsByScaleSet) MessageSessionClient(_ context.Context, id int, _ string) (github.Session, error) {
+	return c.sessions[id], nil
+}
+
+// TestAMacOSJobRunsInATartVMBesideAContainerJob runs the real listeners, scalers, machine and tart runtime over a fake
+// scale set service, fake tart and ssh programs and a fake podman runtime.
+func TestAMacOSJobRunsInATartVMBesideAContainerJob(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan string, 4)
+		fake := recordingPodman(started)
+		vms := &tarttest.Commands{Image: "invented-runner-macos", IP: "192.0.2.10"}
+		small := channelSession{messages: make(chan *scaleset.RunnerScaleSetMessage)}
+		macOS := channelSession{messages: make(chan *scaleset.RunnerScaleSetMessage)}
+		client := sessionsByScaleSet{newFakeClient(), map[int]github.Session{11: small, 14: macOS}}
+		deps := cli.Dependencies{
+			NewClient: func(scaleset.ClientWithGitHubAppConfig) (github.Client, error) { return client, nil },
+			NewListener: func(session github.Session, config listener.Config) (github.Listener, error) {
+				return listener.New(session, config)
+			},
+			NewPodman: func(string, []string, *slog.Logger) (cli.Podman, error) { return fake, nil },
+			NewTart: func(config tart.Config, logger *slog.Logger) (runner.Runtime, error) {
+				config.Commands = vms
+				runtime, err := tart.New(config)
+				if err != nil {
+					return nil, err
+				}
+				runtime.Logger = logger
+				return runtime, nil
+			},
+			FetchKey: func(context.Context, string, credentials.Token, string) (credentials.Key, error) {
+				return credentials.Key{}, nil
+			},
+			LoadToken: credentials.LoadToken,
+			LookupEnv: func(string) (string, bool) { return "", false },
+			Getpid:    func() int { return 4242 },
+			Version:   "1.2.3",
+		}
+		path := writeMacOSConfig(t, writeToken(t), map[string]int{"small": 1}, machineName)
+		ctx, cancel := context.WithCancel(context.Background())
+		var stderr bytes.Buffer
+		logs := &syncWriter{target: &stderr}
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, deps, logs) }()
+		synctest.Wait()
+
+		messageID := 0
+		send := func(session channelSession, assigned int, edit func(*scaleset.RunnerScaleSetMessage)) {
+			messageID++
+			message := &scaleset.RunnerScaleSetMessage{MessageID: messageID, Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: assigned}}
+			edit(message)
+			session.messages <- message
+			synctest.Wait()
+		}
+		available := func(id int64) func(*scaleset.RunnerScaleSetMessage) {
+			return func(message *scaleset.RunnerScaleSetMessage) {
+				message.JobAvailableMessages = []*scaleset.JobAvailable{{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: id}}}
+			}
+		}
+		jobStarted := func(name string) func(*scaleset.RunnerScaleSetMessage) {
+			return func(message *scaleset.RunnerScaleSetMessage) {
+				message.JobStartedMessages = []*scaleset.JobStarted{{RunnerName: name}}
+			}
+		}
+
+		// One job for each scale set: one container and one VM run.
+		send(small, 1, available(requestID))
+		send(macOS, 1, available(requestID+1))
+		requests := fake.Requests()
+		if len(requests) != 1 || requests[0].Class.Name != "small" {
+			t.Fatalf("containers started %v, want one of the small class", requests)
+		}
+		starts := vms.Starts()
+		if len(starts) != 2 {
+			t.Fatalf("tart and ssh started %d processes, want the VM and its runner: %v", len(starts), starts)
+		}
+		vm := strings.TrimPrefix(starts[0].Call, "/opt/invented/tart run --no-graphics ")
+		if !regexp.MustCompile(`^canary-host-macos-[0-9a-f]{8}$`).MatchString(vm) {
+			t.Fatalf("first process %q does not boot a VM of the macos class", starts[0].Call)
+		}
+		if starts[1].Input != jitSentinel+"\n" {
+			t.Errorf("the runner of the VM received %q on its input, want the JIT configuration", starts[1].Input)
+		}
+		for _, call := range vms.Calls() {
+			if strings.Contains(call, jitSentinel) {
+				t.Errorf("call %q holds the JIT configuration", call)
+			}
+		}
+		send(small, 1, jobStarted(requests[0].Name))
+		send(macOS, 1, jobStarted(vm))
+
+		// The container exits; the machine stops after its idle delay, whatever the VM does.
+		fake.Exit(0)
+		synctest.Wait()
+		time.Sleep(machineDelay + time.Second)
+		synctest.Wait()
+		if !slices.Contains(fake.Calls(), "machine stop "+machineName) {
+			t.Errorf("the machine still runs beside the VM: %q", fake.Calls())
+		}
+		if !slices.Equal(vms.VMs(), []string{vm}) {
+			t.Errorf("VMs %q, want %s running", vms.VMs(), vm)
+		}
+
+		// The VM's runner exits: the VM is deleted.
+		vms.End(1, 0)
+		synctest.Wait()
+		if left := vms.VMs(); len(left) != 0 {
+			t.Errorf("VMs %q left after the runner exited", left)
+		}
+
+		// Both places are free: one more job of each class runs.
+		send(small, 1, available(requestID+2))
+		send(macOS, 1, available(requestID+3))
+		if got := len(fake.Requests()); got != 2 {
+			t.Errorf("%d containers started in all, want 2", got)
+		}
+		if got := len(vms.Starts()); got != 4 {
+			t.Errorf("%d processes started in all, want 4: a second VM and its runner", got)
+		}
+
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run = %v, want nil", err)
+		}
+		fake.ExitAll()
+		vms.End(3, 0)
+		synctest.Wait()
+		loggingtest.CheckLines(t, logs.String(), canaries...)
+	})
 }

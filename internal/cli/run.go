@@ -18,6 +18,7 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
+	"github.com/arcorbis/action-runner-scaler/internal/tart"
 )
 
 func parseRun(args []string, stderr io.Writer) (string, error) {
@@ -42,7 +43,7 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	if err != nil {
 		return err
 	}
-	logger.Info("scaler started", logging.Event(logging.EventScalerStarted), slog.Int(logging.AttributeClassCount, len(cfg.Classes)))
+	logger.Info("scaler started", logging.Event(logging.EventScalerStarted), slog.Int(logging.AttributeClassCount, classCount(cfg)))
 	token, err := deps.LoadToken(cfg.BootstrapTokenPath)
 	if err != nil {
 		return err
@@ -51,11 +52,17 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	if err != nil {
 		return err
 	}
-	pool, err := runner.NewPool(cfg.Classes)
+	backends, err := newBackends(cfg, deps, logger)
 	if err != nil {
 		return err
 	}
-	runtime, repairer, err := newRuntime(cfg, deps, logger)
+	limits := make(map[runner.ClassName]int, len(backends))
+	classes := make([]runner.Class, 0, len(backends))
+	for _, b := range backends {
+		limits[b.class.Name] = b.maximum
+		classes = append(classes, b.class)
+	}
+	pool, err := runner.NewPool(limits)
 	if err != nil {
 		return err
 	}
@@ -71,13 +78,12 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	if err != nil {
 		return fmt.Errorf("create the GitHub client: %w", err)
 	}
-	classes := servedClasses(cfg)
 	ids, err := github.EnsureScaleSets(ctx, client, cfg.RunnerGroup, cfg.Host, cfg.Architecture, classes)
 	if err != nil {
 		return err
 	}
-	err = serve(ctx, logger, classes, func(ctx context.Context, class runner.Class) error {
-		return serveClass(ctx, class, ids[class.Name], cfg, deps, client, pool, runtime, repairer, logger)
+	err = serve(ctx, logger, backends, func(ctx context.Context, b backend) error {
+		return serveClass(ctx, b, ids[b.class.Name], cfg, deps, client, pool, logger)
 	})
 	if err != nil {
 		return err
@@ -86,9 +92,60 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	return nil
 }
 
-// newRuntime returns the podman runtime, wrapped by the machine when the configuration names one,
+// backend is how one class of the host runs its runners.
+type backend struct {
+	class runner.Class
+	// maximum is the number of runners of the class at once.
+	maximum int
+	// image is what each runner starts from: a container image, or the local tart VM of the macos class.
+	image   string
+	runtime runner.Runtime
+	// repairer is nil for the macos class: a pause of that class repairs nothing.
+	repairer scaler.Repairer
+}
+
+// classCount is the number of classes the configuration serves, the macos class included.
+func classCount(cfg config.Config) int {
+	if cfg.MacOS == nil {
+		return len(cfg.Classes)
+	}
+	return len(cfg.Classes) + 1
+}
+
+// newBackends returns the backend of each container class of the configuration, from the smallest to the largest,
+// then the backend of the macos class when the configuration has one.
+func newBackends(cfg config.Config, deps Dependencies, logger *slog.Logger) ([]backend, error) {
+	runtime, repairer, err := newPodmanRuntime(cfg, deps, logger)
+	if err != nil {
+		return nil, err
+	}
+	var backends []backend
+	for _, class := range runner.Classes() {
+		if maximum, ok := cfg.Classes[class.Name]; ok {
+			backends = append(backends, backend{class: class, maximum: maximum, image: cfg.Image, runtime: runtime, repairer: repairer})
+		}
+	}
+	if cfg.MacOS == nil {
+		return backends, nil
+	}
+	vms, err := deps.NewTart(tart.Config{
+		TartPath:    cfg.MacOS.TartPath,
+		SSHPath:     cfg.MacOS.SSHPath,
+		Image:       cfg.MacOS.Image,
+		GuestUser:   cfg.MacOS.GuestUser,
+		SSHKeyPath:  cfg.MacOS.SSHKeyPath,
+		Host:        cfg.Host,
+		BootTimeout: cfg.MacOS.BootTimeout,
+	}, logger)
+	if err != nil {
+		return nil, err
+	}
+	return append(backends, backend{class: runner.MacOS(), maximum: cfg.MacOS.MaxRunners, image: cfg.MacOS.Image, runtime: vms}), nil
+}
+
+// newPodmanRuntime returns the podman runtime, wrapped by the machine when the configuration names one,
 // and the podman runtime itself as the repairer of the container storage.
-func newRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger) (runner.Runtime, scaler.Repairer, error) {
+func newPodmanRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger) (runner.Runtime, scaler.Repairer, error) {
 	runtime, err := deps.NewPodman(cfg.Podman.Path, cfg.Podman.Environment, logger)
 	if err != nil {
 		return nil, nil, err
@@ -104,21 +161,10 @@ func newRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger) (runn
 	return wrapped, runtime, nil
 }
 
-// servedClasses returns the classes of the configuration, from the smallest to the largest.
-func servedClasses(cfg config.Config) []runner.Class {
-	var classes []runner.Class
-	for _, class := range runner.Classes() {
-		if _, ok := cfg.Classes[class.Name]; ok {
-			classes = append(classes, class)
-		}
-	}
-	return classes
-}
-
 // serve runs one goroutine per class, cancels the others on the first error, waits for all and returns that error.
 // A cancellation error after the cancel is the stop, not a failure.
 // A panic in a class is written as scaler.panicked and exits the process.
-func serve(ctx context.Context, logger *slog.Logger, classes []runner.Class, serveOne func(context.Context, runner.Class) error) error {
+func serve(ctx context.Context, logger *slog.Logger, backends []backend, serveOne func(context.Context, backend) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
@@ -126,15 +172,15 @@ func serve(ctx context.Context, logger *slog.Logger, classes []runner.Class, ser
 		once  sync.Once
 		first error
 	)
-	for _, class := range classes {
+	for _, b := range backends {
 		wg.Go(func() {
 			defer logging.Recover(logger)
-			err := serveOne(ctx, class)
+			err := serveOne(ctx, b)
 			if err == nil || (errors.Is(err, context.Canceled) && ctx.Err() != nil) {
 				return
 			}
 			once.Do(func() {
-				first = fmt.Errorf("size class %q: %w", class.Name, err)
+				first = fmt.Errorf("size class %q: %w", b.class.Name, err)
 				cancel()
 			})
 		})
@@ -144,7 +190,8 @@ func serve(ctx context.Context, logger *slog.Logger, classes []runner.Class, ser
 }
 
 // serveClass runs the listener of one class. Its session closes after the listener returned, with a context that outlives the cancel.
-func serveClass(ctx context.Context, class runner.Class, scaleSetID int, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, runtime runner.Runtime, repairer scaler.Repairer, logger *slog.Logger) error {
+func serveClass(ctx context.Context, b backend, scaleSetID int, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, logger *slog.Logger) error {
+	class := b.class
 	session, err := client.MessageSessionClient(ctx, scaleSetID, cfg.Host)
 	if err != nil {
 		return fmt.Errorf("open the message session: %w", err)
@@ -155,7 +202,7 @@ func serveClass(ctx context.Context, class runner.Class, scaleSetID int, cfg con
 				slog.String(logging.AttributeClass, string(class.Name)), logging.Error(err))
 		}
 	}()
-	maximum := cfg.Classes[class.Name]
+	maximum := b.maximum
 	listening, err := deps.NewListener(session, listener.Config{
 		ScaleSetID: scaleSetID,
 		MaxRunners: maximum,
@@ -171,11 +218,11 @@ func serveClass(ctx context.Context, class runner.Class, scaleSetID int, cfg con
 	scale, err := scaler.New(scaler.Config{
 		Host:      cfg.Host,
 		Class:     class,
-		Image:     cfg.Image,
+		Image:     b.image,
 		Jobs:      session,
 		Configs:   configs,
-		Runtime:   runtime,
-		Repairer:  repairer,
+		Runtime:   b.runtime,
+		Repairer:  b.repairer,
 		Places:    pool,
 		IdleDelay: cfg.RunnerIdleDelay,
 		Logger:    logger,

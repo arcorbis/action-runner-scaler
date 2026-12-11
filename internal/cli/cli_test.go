@@ -30,6 +30,7 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler/scalertest"
+	"github.com/arcorbis/action-runner-scaler/internal/tart"
 )
 
 const (
@@ -122,7 +123,40 @@ func writeConfig(t *testing.T, tokenPath string, classes map[string]int, machine
 }
 
 // scaleSetIDs gives each class a scale set ID.
-var scaleSetIDs = map[runner.ClassName]int{"small": 11, "medium": 12, "large": 13}
+var scaleSetIDs = map[runner.ClassName]int{"small": 11, "medium": 12, "large": 13, "macos": 14}
+
+// macOSBackend is the macos object of a configuration that serves the macos class.
+var macOSBackend = map[string]any{
+	"max_runners":  2,
+	"tart_path":    "/opt/invented/tart",
+	"ssh_path":     "/opt/invented/ssh",
+	"ssh_key_path": "/opt/invented/runner-key",
+	"image":        "invented-runner-macos",
+	"guest_user":   "runner",
+	"boot_timeout": "2m",
+}
+
+// writeMacOSConfig writes the configuration of writeConfig with the macos object.
+func writeMacOSConfig(t *testing.T, tokenPath string, classes map[string]int, machine string) string {
+	t.Helper()
+	path := writeConfig(t, tokenPath, classes, machine)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree map[string]any
+	if err := json.Unmarshal(content, &tree); err != nil {
+		t.Fatal(err)
+	}
+	tree["macos"] = macOSBackend
+	if content, err = json.Marshal(tree); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 type fakeSession struct {
 	scaleSetID int
@@ -159,6 +193,8 @@ type fakeClient struct {
 	sessionError map[int]error
 	// closeError fails the Close of every session.
 	closeError error
+	// created holds the scale sets created, in order.
+	created []scaleset.RunnerScaleSet
 }
 
 func (c *fakeClient) GetRunnerGroupByName(context.Context, string) (*scaleset.RunnerGroup, error) {
@@ -168,6 +204,9 @@ func (c *fakeClient) GetRunnerScaleSet(context.Context, int, string) (*scaleset.
 	return nil, nil
 }
 func (c *fakeClient) CreateRunnerScaleSet(_ context.Context, set *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
+	c.mu.Lock()
+	c.created = append(c.created, *set)
+	c.mu.Unlock()
 	name := strings.TrimPrefix(set.Name, "canary-host-")
 	return &scaleset.RunnerScaleSet{ID: scaleSetIDs[runner.ClassName(name)], Name: set.Name}, nil
 }
@@ -183,6 +222,19 @@ func (c *fakeClient) MessageSessionClient(_ context.Context, id int, owner strin
 	s := &fakeSession{scaleSetID: id, owner: owner, closes: &c.closes, closedCtx: make(chan error, 4), closeErr: c.closeError}
 	c.sessions[id] = s
 	return s, nil
+}
+
+// labelsOf returns the label names of each scale set created, by name.
+func (c *fakeClient) labelsOf() map[string][]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	labels := map[string][]string{}
+	for _, set := range c.created {
+		for _, label := range set.Labels {
+			labels[set.Name] = append(labels[set.Name], label.Name)
+		}
+	}
+	return labels
 }
 
 func newFakeClient() *fakeClient {
@@ -220,10 +272,13 @@ func newFakePodman(existing map[runner.ClassName][]string) *fakePodman {
 
 // harness holds the fakes of one run and the Dependencies built on them.
 type harness struct {
-	client    *fakeClient
-	podman    *fakePodman
-	existing  map[runner.ClassName][]string
-	listeners map[int]*fakeListener
+	client *fakeClient
+	podman *fakePodman
+	// tart is the runtime of the macos class; tartConfigs holds the configuration of each NewTart call.
+	tart        *runnertest.Runtime
+	tartConfigs []tart.Config
+	existing    map[runner.ClassName][]string
+	listeners   map[int]*fakeListener
 	// behaviour is the Run of the listener of a scale set ID. Default: wait for the context.
 	behaviour map[int]func(ctx context.Context, scaler listener.Scaler) error
 	// environment holds the variables that LookupEnv reads.
@@ -243,6 +298,7 @@ func newHarness(key credentials.Key) *harness {
 	h := &harness{
 		client:    newFakeClient(),
 		podman:    newFakePodman(existing),
+		tart:      &runnertest.Runtime{},
 		existing:  existing,
 		listeners: map[int]*fakeListener{},
 		behaviour: map[int]func(context.Context, listener.Scaler) error{},
@@ -271,6 +327,12 @@ func newHarness(key credentials.Key) *harness {
 		NewPodman: func(path string, environment []string, _ *slog.Logger) (cli.Podman, error) {
 			h.podman.path, h.podman.env = path, environment
 			return h.podman, nil
+		},
+		NewTart: func(config tart.Config, _ *slog.Logger) (runner.Runtime, error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.tartConfigs = append(h.tartConfigs, config)
+			return h.tart, nil
 		},
 		FetchKey: func(_ context.Context, _ string, token credentials.Token, _ string) (credentials.Key, error) {
 			h.fetchCall.Add(1)
@@ -343,11 +405,109 @@ func TestTwoClasses(t *testing.T) {
 		if calls := h.podman.Calls(); len(calls) != 0 {
 			t.Errorf("podman Output called %q without a machine", calls)
 		}
+		if labels := h.client.labelsOf(); len(labels) != 2 || labels["canary-host-macos"] != nil {
+			t.Errorf("scale sets created %v, want small and medium only", labels)
+		}
+		if len(h.tartConfigs) != 0 || h.listener(14) != nil {
+			t.Errorf("a tart runtime or a macos listener runs without the macos object: %v", h.tartConfigs)
+		}
 		cancel()
 		if err := <-done; err != nil {
 			t.Fatalf("Run = %v, want nil", err)
 		}
 		h.podman.ExitAll()
+	})
+}
+
+func TestTheMacOSObjectServesTheMacOSScaleSetWithTheTartRuntime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(credentials.Key{})
+		path := writeMacOSConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		var stderr bytes.Buffer
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &stderr) }()
+		synctest.Wait()
+
+		labels := h.client.labelsOf()
+		if want := []string{"macos", "macOS", "ARM64"}; !slices.Equal(labels["canary-host-macos"], want) {
+			t.Errorf("labels of the macos scale set = %q, want %q", labels["canary-host-macos"], want)
+		}
+		if want := []string{"small", "linux", "ARM64"}; !slices.Equal(labels["canary-host-small"], want) {
+			t.Errorf("labels of the small scale set = %q, want %q", labels["canary-host-small"], want)
+		}
+		if l := h.listener(14); l == nil || l.config.MaxRunners != 2 {
+			t.Errorf("macos listener = %+v, want scale set 14 with maximum 2", l)
+		}
+		if l := h.listener(11); l == nil || l.config.MaxRunners != 1 {
+			t.Errorf("small listener = %+v, want scale set 11 with maximum 1", l)
+		}
+		want := []tart.Config{{
+			TartPath: "/opt/invented/tart", SSHPath: "/opt/invented/ssh", Image: "invented-runner-macos", GuestUser: "runner",
+			SSHKeyPath: "/opt/invented/runner-key", Host: hostLabel, BootTimeout: 2 * time.Minute,
+		}}
+		if !slices.Equal(h.tartConfigs, want) {
+			t.Errorf("tart built with %+v, want %+v", h.tartConfigs, want)
+		}
+		if listed := h.tart.Listed(); !slices.Equal(listed, []runner.ClassName{"macos"}) {
+			t.Errorf("tart listed %q, want the macos class only", listed)
+		}
+		if listed := h.podman.Listed(); !slices.Equal(listed, []runner.ClassName{"small"}) {
+			t.Errorf("podman listed %q, want the small class only", listed)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run = %v, want nil", err)
+		}
+		started := linesWithEvent(logLines(t, stderr.String()), "scaler.started")
+		if len(started) != 1 || !maps.Equal(attributesOf(started[0]), map[string]any{"runner.class.count": float64(2)}) {
+			t.Errorf("scaler.started lines = %v, want one with runner.class.count 2", started)
+		}
+	})
+}
+
+func TestAPauseOfTheMacOSClassRepairsNoContainerStorage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(credentials.Key{})
+		again := make(chan struct{})
+		h.behaviour[14] = func(ctx context.Context, scaler listener.Scaler) error {
+			message := &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 2}}
+			for range 2 {
+				if err := scaler.Scale(ctx, message); err != nil {
+					return err
+				}
+				<-again
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		path := writeMacOSConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		var stderr bytes.Buffer
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &stderr) }()
+		synctest.Wait()
+		// Four VMs exit before they take a job: the macos class pauses.
+		for range 2 {
+			h.tart.ExitAll()
+			synctest.Wait()
+			again <- struct{}{}
+			synctest.Wait()
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if got := len(h.tart.Requests()); got != 4 {
+			t.Fatalf("%d VMs ran, want 4: the test proves nothing", got)
+		}
+		paused := linesWithEvent(logLines(t, stderr.String()), "runner.class.paused")
+		if len(paused) == 0 || attributesOf(paused[0])["runner.class"] != "macos" {
+			t.Fatalf("runner.class.paused lines = %v, want one for the macos class", paused)
+		}
+		if classes, images := h.podman.Classes(), h.podman.Images(); len(classes) != 0 || len(images) != 0 {
+			t.Errorf("container storage repaired for %q with %q, want no repair", classes, images)
+		}
 	})
 }
 
@@ -879,6 +1039,40 @@ func TestAPanicInTheRunWritesScalerPanickedAndExitsWithTwo(t *testing.T) {
 		os.Exit(cli.Main(context.Background(), []string{"run", "--config", path}, h.deps, os.Stderr))
 	}
 	checkPanicked(t, loggingtest.RunChild(t), "cli_test.TestAPanicInTheRunWritesScalerPanickedAndExitsWithTwo.func1()")
+}
+
+// fakeTartScript lists one VM of the macos class whose suffix is the last element of HOME, then the value of
+// CANARY_VARIABLE or none. It uses shell built-ins only, so that it runs without PATH.
+const fakeTartScript = `#!/bin/sh
+printf '[{"Name":"canary-host-macos-%s-%s"}]' "${HOME##*/}" "${CANARY_VARIABLE:-none}"
+`
+
+func TestTheDefaultTartRunsItsProgramsWithTheHomeDirectoryAlone(t *testing.T) {
+	directory := t.TempDir()
+	program := filepath.Join(directory, "tart")
+	if err := os.WriteFile(program, []byte(fakeTartScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(directory, "canaryhome"))
+	t.Setenv("CANARY_VARIABLE", "inherited")
+	logger := slog.New(slog.DiscardHandler)
+	runtime, err := cli.DefaultDependencies().NewTart(tart.Config{
+		TartPath: program, SSHPath: "/opt/invented/ssh", Image: "invented-runner-macos", GuestUser: "runner",
+		SSHKeyPath: "/opt/invented/runner-key", Host: hostLabel, BootTimeout: 2 * time.Minute,
+	}, logger)
+	if err != nil {
+		t.Fatalf("NewTart: %v", err)
+	}
+	if vms, ok := runtime.(*tart.Runtime); !ok || vms.Logger != logger {
+		t.Errorf("NewTart = %T, want a tart runtime that logs to the run's logger", runtime)
+	}
+	names, err := runtime.List(context.Background(), "macos")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if want := []string{"canary-host-macos-canaryhome-none"}; !slices.Equal(names, want) {
+		t.Errorf("List = %q, want %q: tart runs with HOME and nothing else", names, want)
+	}
 }
 
 func TestVersion(t *testing.T) {

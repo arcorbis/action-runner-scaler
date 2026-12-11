@@ -4,6 +4,8 @@ A Go program that listens to GitHub for waiting jobs and starts one ephemeral ru
 
 Podman starts `/home/runner/bin/Runner.Listener run`. The runner reads its JIT configuration from `ACTIONS_RUNNER_INPUT_JITCONFIG`. The container root is writable so the runner can write its JIT files into `/home/runner`.
 
+A host whose configuration has a `macos` object also serves the scale set `<host>-macos`. Each of its runners runs in a VM that tart clones from `macos.image`, boots and deletes once the runner exits. The runner starts over SSH and reads its JIT configuration from standard input. tart and ssh run with `HOME` alone in their environment, since tart keeps its VMs under the home directory. A VM does not keep the Podman machine up, and a pause of the `macos` class repairs nothing.
+
 ## Install
 
 Each release carries binaries for `darwin/arm64`, `linux/arm64`, and `linux/amd64`. It also carries a `SHA256SUMS` file and a build provenance attestation for the binaries.
@@ -118,7 +120,7 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `bitwarden.secret_id` | a UUID |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required |
-| `macos` | optional; when set, the host serves the `macos` class in tart VMs and every field below is required |
+| `macos` | optional; when set, the host also serves the `macos` class and every field below is required |
 | `macos.max_runners` | 1 or 2, the number of macOS VMs that Apple's licence allows at once on one Mac |
 | `macos.image` | the name of a local tart VM, cloned for each runner: letters, digits, `.`, `_` and `-` |
 | `macos.guest_user` | the macOS short user name that SSH logs in as |
