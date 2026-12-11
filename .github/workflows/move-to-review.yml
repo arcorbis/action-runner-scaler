@@ -1,0 +1,16 @@
+name: Move to review
+on:
+  pull_request:
+    types: [opened, reopened, edited, ready_for_review]
+permissions: {}
+jobs:
+  move-to-review:
+    name: move-to-review
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Move the closing issues to review
+        uses: arcorbis/actions/move-to-review@v1.4.0
+        with:
+          client-id: ${{ vars.PROJECT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PROJECT_APP_PRIVATE_KEY }}
