@@ -25,6 +25,7 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
 	"github.com/arcorbis/action-runner-scaler/internal/service"
+	"github.com/arcorbis/action-runner-scaler/internal/tart"
 )
 
 const systemName = "action-runner-scaler"
@@ -41,8 +42,10 @@ type Dependencies struct {
 	NewClient   func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error)
 	NewListener func(session github.Session, config listener.Config) (github.Listener, error)
 	NewPodman   func(path string, environment []string, logger *slog.Logger) (Podman, error)
-	FetchKey    func(ctx context.Context, bwsPath string, token credentials.Token, secretID string) (credentials.Key, error)
-	LoadToken   func(path string) (credentials.Token, error)
+	// NewTart builds the runtime of the macos class from a configuration without Commands.
+	NewTart   func(config tart.Config, logger *slog.Logger) (runner.Runtime, error)
+	FetchKey  func(ctx context.Context, bwsPath string, token credentials.Token, secretID string) (credentials.Key, error)
+	LoadToken func(path string) (credentials.Token, error)
 	// Executable returns the path of the current executable.
 	Executable func() (string, error)
 	// EvalSymlinks resolves the executable path.
@@ -88,6 +91,7 @@ func DefaultDependencies() Dependencies {
 			runtime.Logger = logger
 			return runtime, nil
 		},
+		NewTart:      newTart,
 		FetchKey:     credentials.FetchKey,
 		LoadToken:    credentials.LoadToken,
 		Executable:   os.Executable,
@@ -112,6 +116,22 @@ func DefaultDependencies() Dependencies {
 		Getuid:  os.Getuid,
 		Version: "dev",
 	}
+}
+
+// newTart returns a tart runtime whose programs run with the home directory of the current user and nothing else
+// of the environment: tart keeps its VMs under that directory.
+func newTart(config tart.Config, logger *slog.Logger) (runner.Runtime, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	config.Commands = tart.System{Environment: []string{"HOME=" + home}}
+	runtime, err := tart.New(config)
+	if err != nil {
+		return nil, err
+	}
+	runtime.Logger = logger
+	return runtime, nil
 }
 
 // ErrReported marks an error that run already wrote as a scaler.failed line: it is written nowhere else.
