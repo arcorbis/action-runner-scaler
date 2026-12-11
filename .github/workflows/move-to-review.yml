@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Move the closing issues to review
-        uses: arcorbis/actions/move-to-review@v1.4.0
+        uses: arcorbis/actions/move-to-review@move-to-review-v1.4.0
         with:
           client-id: ${{ vars.PROJECT_APP_CLIENT_ID }}
           private-key: ${{ secrets.PROJECT_APP_PRIVATE_KEY }}
