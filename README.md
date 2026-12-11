@@ -117,5 +117,3 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 | `small` | 1 | 2048 MiB | 256 MiB |
 | `medium` | 3 | 5120 MiB | 1024 MiB |
 | `large` | 4 | 8192 MiB | 2048 MiB |
-
-Each runner is pinned to its own CPUs with `--cpuset-cpus`, so `nproc` and `os.cpu_count()` report the class size. One CPU, the highest-numbered, stays free for the podman machine. The configured classes must fit the other CPUs: the sum of each maximum times the CPUs of its class must not exceed the CPU count of the machine minus one. A configuration that does not fit fails at start.
