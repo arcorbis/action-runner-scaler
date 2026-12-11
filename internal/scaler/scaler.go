@@ -22,10 +22,12 @@ type Jobs interface {
 	AcquireJobs(ctx context.Context, requestIDs []int64) ([]int64, error)
 }
 
-// Configs issues the just-in-time configurations of the runners of one scale set.
-type Configs interface {
+// Registrations registers the runners of one scale set with GitHub and removes them.
+type Registrations interface {
 	// JITConfig returns the encoded just-in-time configuration of the runner name, or an empty string when the service issued none.
 	JITConfig(ctx context.Context, name string) (string, error)
+	// Remove deletes the registration of the runner name. It reports false when GitHub holds no runner of that name.
+	Remove(ctx context.Context, name string) (bool, error)
 }
 
 // Repairer repairs the container runtime of a paused class.
@@ -46,13 +48,13 @@ type Message struct {
 
 // Config holds what a Scaler needs. Every field but Random and Logger is required.
 type Config struct {
-	Host    string
-	Class   runner.Class
-	Image   string
-	Jobs    Jobs
-	Configs Configs
-	Runtime runner.Runtime
-	Places  *runner.Pool
+	Host          string
+	Class         runner.Class
+	Image         string
+	Jobs          Jobs
+	Registrations Registrations
+	Runtime       runner.Runtime
+	Places        *runner.Pool
 	// IdleDelay is how long a runner may wait for its job before Scale stops it, when more run than are wanted. It is above zero.
 	IdleDelay time.Duration
 	// Repairer runs the repair when the class pauses. Nil skips the repair.
@@ -61,7 +63,7 @@ type Config struct {
 	Now func() time.Time
 	// Random is the source of the runner name suffix. Nil reads from the system random generator.
 	Random io.Reader
-	// Logger receives one record per runner start, adoption, stop and exit, and per pause of the class. Nil discards them.
+	// Logger receives one record per runner start, adoption, stop, exit and removal, and per pause of the class. Nil discards them.
 	Logger *slog.Logger
 }
 
@@ -100,8 +102,8 @@ func New(config Config) (*Scaler, error) {
 		return nil, errors.New("Image is missing")
 	case config.Jobs == nil:
 		return nil, errors.New("Jobs is missing")
-	case config.Configs == nil:
-		return nil, errors.New("Configs is missing")
+	case config.Registrations == nil:
+		return nil, errors.New("Registrations is missing")
 	case config.Runtime == nil:
 		return nil, errors.New("Runtime is missing")
 	case config.Places == nil:
@@ -245,7 +247,7 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 }
 
 func (s *Scaler) launch(ctx context.Context, name string) (<-chan struct{}, error) {
-	config, err := s.config.Configs.JITConfig(ctx, name)
+	config, err := s.config.Registrations.JITConfig(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("generate the JIT configuration: %w", err)
 	}
@@ -275,6 +277,7 @@ func (zeroes) Read(p []byte) (int, error) {
 // track counts a runner, logs the event, and releases its place once exited is closed.
 // The event is runner.started or runner.adopted.
 // A runner started now is idle until a job starts on it; an adopted one is busy.
+// A runner that exits before it took a job, unless the end of ctx caused the exit, is removed from GitHub.
 // An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit.
 // A panic in the exit watcher is written as scaler.panicked and exits the process.
 func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited <-chan struct{}, release func()) {
@@ -296,10 +299,26 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 		s.logger.Info("runner exited", s.runnerAttributes(logging.EventRunnerExited, name,
 			logging.Seconds(logging.AttributeDuration, time.Since(entry.started)),
 			slog.Bool(logging.AttributeBusy, busy))...)
-		if !busy && !stopping && ctx.Err() == nil {
+		if busy || ctx.Err() != nil {
+			return
+		}
+		s.remove(ctx, name)
+		if !stopping {
 			s.earlyExit(ctx, name)
 		}
 	}()
+}
+
+// remove deletes the registration of a runner that exited before it took a job. A failure is logged and does not stop the class.
+func (s *Scaler) remove(ctx context.Context, name string) {
+	removed, err := s.config.Registrations.Remove(ctx, name)
+	if err != nil {
+		s.logger.Error("runner not removed", s.runnerAttributes(logging.EventRunnerRemoveFailed, name, logging.Error(err))...)
+		return
+	}
+	if removed {
+		s.logger.Info("runner removed", s.runnerAttributes(logging.EventRunnerRemoved, name)...)
+	}
 }
 
 // runnerAttributes returns the event, the runner ID and the class, followed by more.

@@ -71,6 +71,8 @@ A host without network access to the GitHub API installs the release binary over
 
 A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `runner.class.paused` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs each step as `repair.step.done` or `repair.step.failed` without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
 
+A runner that exits before it takes a job, an early exit or an idle stop, stays registered on GitHub, offline. The scaler finds it by name in its scale set, removes it and logs `runner.removed`; a failed removal logs `runner.remove.failed` and the class keeps serving. An adopted runner, and a runner that exits after the scaler was cancelled, is left to GitHub, which removes an ephemeral runner that stays offline for more than a day.
+
 Ansible provisions the service user, configuration directories and bootstrap token file. The service reads the token from `bootstrap_token_path` in the configuration.
 
 ## Configuration
@@ -172,6 +174,8 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
 | `runner.exited` | INFO | `runner.id`, `runner.class`, `runner.duration`, `runner.busy` |
 | `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `surplus`), `runner.idle.duration` (idle only) |
+| `runner.removed` | INFO | `runner.id`, `runner.class`; written when GitHub removed the registration of a runner that exited before it took a job |
+| `runner.remove.failed` | ERROR | `runner.id`, `runner.class`, `error.type`, `exception.*` |
 | `runner.class.paused` | ERROR | `runner.id`, `runner.class`, `runner.early_exits`, `runner.pause.duration` |
 | `repair.step.done` | INFO | `runner.class`, `runner.repair.step` (`system_check`, `pull`) |
 | `repair.step.failed` | ERROR | `runner.class`, `runner.repair.step`, `error.type`, `exception.*` |

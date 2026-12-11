@@ -35,10 +35,12 @@ import (
 )
 
 const (
-	machineName   = "invented-machine"
-	machineDelay  = 10 * time.Minute
-	requestID     = int64(7001)
-	runnerPattern = `^canary-host-small-[0-9a-f]{8}$`
+	machineName  = "invented-machine"
+	machineDelay = 10 * time.Minute
+	requestID    = int64(7001)
+	// removedRunnerID is the ID that GitHub gives each runner of the log test.
+	removedRunnerID = 9101
+	runnerPattern   = `^canary-host-small-[0-9a-f]{8}$`
 	// messageCanary is planted in the text of the errors of a run.
 	messageCanary = "canary-message"
 	// homeCanary is a directory above the bootstrap token.
@@ -412,8 +414,8 @@ type repairingPodman struct {
 
 // logDependencies returns the dependencies of a run over the session and the runtime of fake, whose repairer it
 // builds over the test binary as podman.
-func logDependencies(session github.Session, fake *repairingPodman) cli.Dependencies {
-	client := scriptedClient{newFakeClient(), session}
+func logDependencies(fakeGitHub *fakeClient, session github.Session, fake *repairingPodman) cli.Dependencies {
+	client := scriptedClient{fakeGitHub, session}
 	return cli.Dependencies{
 		NewClient: func(scaleset.ClientWithGitHubAppConfig) (github.Client, error) { return client, nil },
 		NewListener: func(session github.Session, config listener.Config) (github.Listener, error) {
@@ -447,7 +449,8 @@ func logDependencies(session github.Session, fake *repairingPodman) cli.Dependen
 }
 
 // TestTheLogOfARunHoldsOnlyLinesOfTheStandard runs one job after three early exits that pause the class and a repair
-// that fails, then checks every line of the log against the data model and the catalogue.
+// that fails, then checks every line of the log against the data model and the catalogue. GitHub holds each runner
+// that exits early, which the scaler removes.
 func TestTheLogOfARunHoldsOnlyLinesOfTheStandard(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		session := channelSession{messages: make(chan *scaleset.RunnerScaleSetMessage)}
@@ -457,7 +460,11 @@ func TestTheLogOfARunHoldsOnlyLinesOfTheStandard(t *testing.T) {
 		var stderr bytes.Buffer
 		logs := &syncWriter{target: &stderr}
 		done := make(chan error, 1)
-		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, logDependencies(session, fake), logs) }()
+		client := newFakeClient()
+		client.Found = &scaleset.RunnerReference{ID: removedRunnerID, RunnerScaleSetID: scaleSetIDs["small"]}
+		go func() {
+			done <- cli.Run(ctx, []string{"run", "--config", path}, logDependencies(client, session, fake), logs)
+		}()
 		synctest.Wait()
 
 		messageID := 0
@@ -504,6 +511,12 @@ func TestTheLogOfARunHoldsOnlyLinesOfTheStandard(t *testing.T) {
 		records := loggingtest.CheckLines(t, logs.String(), canaries...)
 		if failed := eventsOf(records, logging.EventRepairStepFailed); len(failed) != 2 {
 			t.Fatalf("%d repair.step.failed lines, want 2: the repair did not run podman", len(failed))
+		}
+		if removed := eventsOf(records, logging.EventRunnerRemoved); len(removed) != 3 {
+			t.Errorf("%d runner.removed lines, want 3: one per early exit", len(removed))
+		}
+		if got := client.Removed(); !slices.Equal(got, []int64{removedRunnerID, removedRunnerID, removedRunnerID}) {
+			t.Errorf("removed runner IDs %v, want the found runner once per early exit", got)
 		}
 		if paused := eventsOf(records, logging.EventRunnerClassPaused); len(paused) != 1 {
 			t.Errorf("%d runner.class.paused lines, want 1", len(paused))

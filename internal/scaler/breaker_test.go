@@ -276,7 +276,7 @@ func TestAPausedClassStartsNothingAndReportsNoError(t *testing.T) {
 		r, clock, _ := breakerRig(t, 4)
 		r.startRunners(t, 3)
 		r.exit(0, 1, 2)
-		names := len(r.configs.Names())
+		names := len(r.registrations.Names())
 		free := r.free(t)
 
 		running := r.scaler.Running()
@@ -286,7 +286,7 @@ func TestAPausedClassStartsNothingAndReportsNoError(t *testing.T) {
 		if got := r.scaler.Running(); got != running {
 			t.Fatalf("Running = %d, want %d while paused", got, running)
 		}
-		if got := len(r.configs.Names()); got != names {
+		if got := len(r.registrations.Names()); got != names {
 			t.Errorf("a JIT configuration was issued while paused")
 		}
 		if got := r.free(t); got != free {

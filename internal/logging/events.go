@@ -18,6 +18,8 @@ const (
 	EventRunnerVMRemoveFailed  = "runner.vm.remove.failed"
 	EventRunnerExited          = "runner.exited"
 	EventRunnerStopped         = "runner.stopped"
+	EventRunnerRemoved         = "runner.removed"
+	EventRunnerRemoveFailed    = "runner.remove.failed"
 	EventRunnerClassPaused     = "runner.class.paused"
 	EventRepairStepDone        = "repair.step.done"
 	EventRepairStepFailed      = "repair.step.failed"
