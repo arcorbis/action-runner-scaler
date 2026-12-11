@@ -213,6 +213,8 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 				return credentials.Key{}, nil
 			},
 			LoadToken: credentials.LoadToken,
+			LookupEnv: func(string) (string, bool) { return "", false },
+			Getpid:    func() int { return 4242 },
 			Version:   "1.2.3",
 		}
 		path := writeConfig(t, writeToken(t), map[string]int{"small": 2}, machineName)
@@ -289,7 +291,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		if len(acquired) != 1 {
 			t.Errorf("AcquireJobs called %d times, want 1", len(acquired))
 		}
-		if !strings.Contains(logs.String(), `"msg":"runner exited","name":"`+name+`"`) {
+		if !strings.Contains(logs.String(), `"body":"runner exited"`) || !strings.Contains(logs.String(), `"attributes":{"name":"`+name+`"`) {
 			t.Errorf("the log has no exit of %s: %s", name, logs.String())
 		}
 		if len(stopped) != 0 {
