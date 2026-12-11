@@ -14,6 +14,8 @@ const (
 	EventRunnerStarted         = "runner.started"
 	EventRunnerAdopted         = "runner.adopted"
 	EventRunnerContainerExited = "runner.container.exited"
+	EventRunnerVMExited        = "runner.vm.exited"
+	EventRunnerVMRemoveFailed  = "runner.vm.remove.failed"
 	EventRunnerExited          = "runner.exited"
 	EventRunnerStopped         = "runner.stopped"
 	EventRunnerClassPaused     = "runner.class.paused"

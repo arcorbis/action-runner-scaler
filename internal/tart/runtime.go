@@ -1,0 +1,231 @@
+package tart
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
+)
+
+// Config is what a runtime is built from.
+type Config struct {
+	// TartPath and SSHPath are absolute paths to the tart and ssh programs.
+	TartPath string
+	SSHPath  string
+	// Image is the local tart VM that each runner VM is cloned from.
+	Image string
+	// GuestUser is the user that SSH logs in as, with the key at SSHKeyPath, an absolute path.
+	GuestUser  string
+	SSHKeyPath string
+	// Host is the host label: the VMs of the scaler are named `<host>-<class>-<suffix>`.
+	Host string
+	// BootTimeout bounds the wait for the IP address of a booting VM. It is a whole number of seconds.
+	BootTimeout time.Duration
+	Commands    Commands
+}
+
+// Runtime runs one runner per disposable macOS VM. It implements runner.Runtime for the macos class.
+type Runtime struct {
+	// Logger receives one record per runner end and per failed removal. Nil discards them.
+	Logger *slog.Logger
+
+	config Config
+}
+
+// vm is one VM or image of `tart list --format json`.
+type vm struct {
+	Name string `json:"Name"`
+}
+
+// New returns a runtime, or an error naming the first field of config that is missing or invalid.
+func New(config Config) (*Runtime, error) {
+	for _, path := range []struct{ name, value string }{
+		{"tart path", config.TartPath}, {"ssh path", config.SSHPath}, {"ssh key path", config.SSHKeyPath},
+	} {
+		if !filepath.IsAbs(path.value) {
+			return nil, fmt.Errorf("%s %q is not absolute", path.name, path.value)
+		}
+	}
+	switch {
+	case config.Image == "":
+		return nil, errors.New("image is missing")
+	case config.GuestUser == "":
+		return nil, errors.New("guest user is missing")
+	case config.Host == "":
+		return nil, errors.New("host is missing")
+	case config.BootTimeout < time.Second || config.BootTimeout%time.Second != 0:
+		return nil, fmt.Errorf("boot timeout %s is not a whole number of seconds", config.BootTimeout)
+	case config.Commands == nil:
+		return nil, errors.New("commands are missing")
+	}
+	return &Runtime{config: config}, nil
+}
+
+// Run clones the image into a VM named after the request, boots it, waits for its IP address and starts the runner
+// over SSH, with the JIT configuration on standard input. It returns once SSH started. exited is closed once the SSH
+// session ended and the VM was stopped and deleted. A failure before SSH starts deletes the VM.
+// The VM is not bound to ctx: a shutdown never stops a runner in its job.
+func (r *Runtime) Run(ctx context.Context, request runner.Request) (<-chan struct{}, error) {
+	if err := checkClass(request.Class.Name); err != nil {
+		return nil, err
+	}
+	name := request.Name
+	session, err := r.boot(ctx, name, request.JITConfig)
+	if err != nil {
+		if removeErr := r.Stop(context.WithoutCancel(ctx), name); removeErr != nil {
+			return nil, errors.Join(err, removeErr)
+		}
+		return nil, err
+	}
+	exited := make(chan struct{})
+	go func() {
+		defer logging.Recover(r.logger())
+		code := <-session
+		level := slog.LevelInfo
+		if code != 0 {
+			level = slog.LevelWarn
+		}
+		r.logger().Log(context.Background(), level, "runner vm exited", logging.Event(logging.EventRunnerVMExited),
+			slog.String(logging.AttributeRunnerID, runner.ID(name)), slog.Int(logging.AttributeExitCode, code))
+		removeCtx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+		defer cancel()
+		if err := r.Stop(removeCtx, name); err != nil {
+			r.logger().Error("runner vm not removed", logging.Event(logging.EventRunnerVMRemoveFailed),
+				slog.String(logging.AttributeRunnerID, runner.ID(name)), logging.Error(err))
+		}
+		close(exited)
+	}()
+	return exited, nil
+}
+
+// boot clones and starts the VM, then starts the SSH session of the runner and returns its exit code channel.
+func (r *Runtime) boot(ctx context.Context, name, jitConfig string) (<-chan int, error) {
+	if _, err := r.config.Commands.Output(ctx, r.config.TartPath, "clone", r.config.Image, name); err != nil {
+		return nil, fmt.Errorf("clone the runner image into vm %s: %w", name, err)
+	}
+	if _, err := r.config.Commands.Start(r.config.TartPath, []string{"run", "--no-graphics", name}, ""); err != nil {
+		return nil, fmt.Errorf("start vm %s: %w", name, err)
+	}
+	ipCtx, cancel := context.WithTimeout(ctx, r.config.BootTimeout+ipMargin)
+	defer cancel()
+	seconds := strconv.Itoa(int(r.config.BootTimeout / time.Second))
+	output, err := r.config.Commands.Output(ipCtx, r.config.TartPath, "ip", "--wait", seconds, name)
+	if err != nil {
+		return nil, fmt.Errorf("wait for the address of vm %s: %w", name, err)
+	}
+	address, err := netip.ParseAddr(strings.TrimSpace(output))
+	if err != nil {
+		return nil, fmt.Errorf("address of vm %s: %w", name, err)
+	}
+	session, err := r.config.Commands.Start(r.config.SSHPath, []string{
+		"-i", r.config.SSHKeyPath,
+		"-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "UserKnownHostsFile=/dev/null",
+		r.config.GuestUser + "@" + address.String(),
+		remoteCommand,
+	}, jitConfig+"\n")
+	if err != nil {
+		return nil, fmt.Errorf("start the runner in vm %s: %w", name, err)
+	}
+	return session, nil
+}
+
+// Stop stops and deletes the VM of that name. A missing VM is no error. A VM that the deletion removed is no
+// error either, whatever the stop reported: a VM that never booted has nothing to stop.
+func (r *Runtime) Stop(ctx context.Context, name string) error {
+	vms, err := r.list(ctx)
+	if err != nil {
+		return fmt.Errorf("stop vm %s: %w", name, err)
+	}
+	if !slices.ContainsFunc(vms, func(v vm) bool { return v.Name == name }) {
+		return nil
+	}
+	_, stopErr := r.config.Commands.Output(ctx, r.config.TartPath, "stop", name)
+	if _, err := r.config.Commands.Output(ctx, r.config.TartPath, "delete", name); err != nil {
+		return fmt.Errorf("delete vm %s: %w", name, errors.Join(err, stopErr))
+	}
+	return nil
+}
+
+// Wait returns a channel that is closed once no VM of that name is listed, or once ctx ends.
+// A failed list is retried at the next poll.
+func (r *Runtime) Wait(ctx context.Context, name string) (<-chan struct{}, error) {
+	if _, err := r.list(ctx); err != nil {
+		return nil, fmt.Errorf("wait for vm %s: %w", name, err)
+	}
+	gone := make(chan struct{})
+	go func() {
+		defer close(gone)
+		ticker := time.NewTicker(pollInterval)
+		defer ticker.Stop()
+		for {
+			vms, err := r.list(ctx)
+			if err == nil && !slices.ContainsFunc(vms, func(v vm) bool { return v.Name == name }) {
+				return
+			}
+			select {
+			case <-ticker.C:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return gone, nil
+}
+
+// List returns the names of the VMs of the class that the scaler named. The class must be macos.
+func (r *Runtime) List(ctx context.Context, class runner.ClassName) ([]string, error) {
+	if err := checkClass(class); err != nil {
+		return nil, err
+	}
+	vms, err := r.list(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list vms of class %s: %w", class, err)
+	}
+	prefix := r.config.Host + "-" + string(class) + "-"
+	var names []string
+	for _, v := range vms {
+		if strings.HasPrefix(v.Name, prefix) {
+			names = append(names, v.Name)
+		}
+	}
+	return names, nil
+}
+
+func (r *Runtime) list(ctx context.Context) ([]vm, error) {
+	output, err := r.config.Commands.Output(ctx, r.config.TartPath, "list", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	var vms []vm
+	if err := json.Unmarshal([]byte(output), &vms); err != nil {
+		return nil, fmt.Errorf("read the list of vms: %w", err)
+	}
+	return vms, nil
+}
+
+// checkClass refuses a class that does not run on the macos backend.
+func checkClass(class runner.ClassName) error {
+	if class != runner.MacOS().Name {
+		return fmt.Errorf("class %q does not run in a macOS VM", class)
+	}
+	return nil
+}
+
+func (r *Runtime) logger() *slog.Logger {
+	if r.Logger == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return r.Logger
+}
