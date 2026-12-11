@@ -305,10 +305,14 @@ func checkImage(value string) error {
 	return nil
 }
 
-// checkClasses validates the classes with the capacity pool, and the host with the runner name of each class.
+// checkClasses validates the classes with the capacity pool, refuses a class that runs in no container, and
+// validates the host with the runner name of each class.
 func checkClasses(maxima map[string]int, host string) (map[runner.ClassName]int, error) {
 	limits := make(map[runner.ClassName]int, len(maxima))
 	for class, maximum := range maxima {
+		if found, err := runner.LookupClass(class); err == nil && found.Backend != runner.BackendPodman {
+			return nil, fmt.Errorf("classes: class %q runs on the %s backend, not in a container", class, found.Backend)
+		}
 		limits[runner.ClassName(class)] = maximum
 	}
 	if _, err := runner.NewPool(limits); err != nil {
