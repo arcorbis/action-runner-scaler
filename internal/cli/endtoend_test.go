@@ -30,7 +30,7 @@ const (
 	machineName   = "invented-machine"
 	machineDelay  = 10 * time.Minute
 	requestID     = int64(7001)
-	runnerPattern = `^invented-host-small-[0-9a-f]{8}$`
+	runnerPattern = `^canary-host-small-[0-9a-f]{8}$`
 )
 
 // scriptedSession serves the messages of one job to the real listener, then blocks like an idle long poll.
@@ -291,7 +291,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		if len(acquired) != 1 {
 			t.Errorf("AcquireJobs called %d times, want 1", len(acquired))
 		}
-		if !strings.Contains(logs.String(), `"body":"runner exited"`) || !strings.Contains(logs.String(), `"attributes":{"name":"`+name+`"`) {
+		if !strings.Contains(logs.String(), `"event_name":"runner.exited"`) || !strings.Contains(logs.String(), `"runner.id":"`+runner.ID(name)+`"`) {
 			t.Errorf("the log has no exit of %s: %s", name, logs.String())
 		}
 		if len(stopped) != 0 {

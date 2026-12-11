@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 )
 
 const (
@@ -67,11 +69,9 @@ func (s *Scaler) earlyExit(ctx context.Context, name string) {
 	if !paused {
 		return
 	}
-	s.logger.Error("class paused after repeated early exits",
-		slog.String("name", name),
-		slog.String("class", string(s.config.Class.Name)),
-		slog.Int("count", count),
-		slog.Duration("pause", pause))
+	s.logger.Error("class paused after repeated early exits", s.runnerAttributes(logging.EventRunnerClassPaused, name,
+		slog.Int(logging.AttributeEarlyExits, count),
+		logging.Seconds(logging.AttributePauseDuration, pause))...)
 	s.repair(context.WithoutCancel(ctx))
 }
 
@@ -82,5 +82,5 @@ func (s *Scaler) repair(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, repairTimeout)
 	defer cancel()
-	s.config.Repairer.Repair(ctx, s.config.Image)
+	s.config.Repairer.Repair(ctx, s.config.Class.Name, s.config.Image)
 }

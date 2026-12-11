@@ -67,7 +67,7 @@ A failed check installs nothing. The command writes the new binary next to the o
 
 A host without network access to the GitHub API installs the release binary over the old one by hand and runs the restart command above.
 
-A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `class paused after repeated early exits` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs a failure of either without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
+A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `runner.class.paused` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs each step as `repair.step.done` or `repair.step.failed` without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
 
 Ansible provisions the service user, configuration directories and bootstrap token file. The service reads the token from `bootstrap_token_path` in the configuration.
 
@@ -129,8 +129,29 @@ The `run` command writes one JSON object per line to standard error, in the Open
 - `resource`: `service.name` `action-runner-scaler`, `service.version`, `service.instance.id` drawn at start, `deployment.environment.name` `ci`, and `process.pid`. `OTEL_RESOURCE_ATTRIBUTES` (comma-separated `key=value` pairs, percent-encoded) overrides or adds keys, and `OTEL_SERVICE_NAME` overrides `service.name`. A malformed `OTEL_RESOURCE_ATTRIBUTES` stops `run` before any call to GitHub.
 - `attributes`: the variable data, a group as a dotted prefix. A line at `WARN` and above also carries `code.function.name`, `code.file.path` (relative to the repository root, or `module@version/...` for a library) and `code.line.number`.
 
-A field without a value is left out.
+A field without a value is left out. A runner is named by `runner.id`, the random suffix of its name, and `runner.class`: the full runner name and the `host` label appear in no line. Durations are seconds, as numbers.
 
 ```json
-{"timestamp":"2026-12-10T08:14:03.123456789Z","severity_text":"WARN","severity_number":13,"body":"repair step failed","resource":{"service.name":"action-runner-scaler","service.version":"v1.1.0","service.instance.id":"6f1c2a9e0b7d4c3a8e5f1d2c3b4a5968","deployment.environment.name":"ci","process.pid":4242},"attributes":{"command":"podman system check --repair","error":"exit status 125","code.function.name":"github.com/arcorbis/action-runner-scaler/internal/podman.(*Runtime).Repair","code.file.path":"internal/podman/repair.go","code.line.number":14}}
+{"timestamp":"2026-12-10T08:14:03.123456789Z","severity_text":"ERROR","body":"repair step failed","severity_number":17,"event_name":"repair.step.failed","resource":{"service.name":"action-runner-scaler","service.version":"v1.1.0","service.instance.id":"6f1c2a9e0b7d4c3a8e5f1d2c3b4a5968","deployment.environment.name":"ci","process.pid":4242},"attributes":{"runner.class":"small","runner.repair.step":"system_check","error":"exit status 125","code.function.name":"github.com/arcorbis/action-runner-scaler/internal/podman.(*Runtime).Repair","code.file.path":"internal/podman/repair.go","code.line.number":26}}
 ```
+
+| Event | Level | Attributes |
+|---|---|---|
+| `scaler.started` | INFO | `runner.class.count` |
+| `scaler.stopped` | INFO | none; written when a cancel stopped every class |
+| `scaleset.serving` | INFO | `runner.class`, `runner.scale_set.id`, `runner.scale_set.max_runners` |
+| `session.close.failed` | ERROR | `runner.class`, `error` |
+| `listener.message` | as the library writes it | the library's attributes, under `listener.` |
+| `runner.started` | INFO | `runner.id`, `runner.class` |
+| `runner.adopted` | INFO | `runner.id`, `runner.class` |
+| `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` |
+| `runner.exited` | INFO | `runner.id`, `runner.class`, `runner.duration`, `runner.busy` |
+| `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `surplus`), `runner.idle.duration` (idle only) |
+| `runner.class.paused` | ERROR | `runner.id`, `runner.class`, `runner.early_exits`, `runner.pause.duration` |
+| `repair.step.done` | INFO | `runner.class`, `runner.repair.step` (`system_check`, `pull`) |
+| `repair.step.failed` | ERROR | `runner.class`, `runner.repair.step`, `error` |
+| `machine.started` | INFO | `runner.machine.name` |
+| `machine.kept` | INFO | `runner.machine.name` |
+| `machine.stopped` | INFO | `runner.machine.name` |
+| `machine.list.failed` | ERROR | `runner.machine.name`, `error` |
+| `machine.stop.failed` | ERROR | `runner.machine.name`, `error` |

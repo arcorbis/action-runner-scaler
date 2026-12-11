@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
@@ -35,7 +35,7 @@ type rig struct {
 	configs *scalertest.Configs
 	runtime *runnertest.Runtime
 	places  *runner.Pool
-	logs    *syncBuffer
+	logs    *loggingtest.Recorder
 }
 
 // newRig returns a scaler of the small class with the given number of places.
@@ -59,7 +59,7 @@ func newRigWithRandom(t *testing.T, places int, random io.Reader) *rig {
 		configs: &scalertest.Configs{JIT: sentinel},
 		runtime: &runnertest.Runtime{},
 		places:  pool,
-		logs:    &syncBuffer{},
+		logs:    loggingtest.New(),
 	}
 	t.Cleanup(r.runtime.ExitAll)
 	r.config = scaler.Config{
@@ -72,7 +72,7 @@ func newRigWithRandom(t *testing.T, places int, random io.Reader) *rig {
 		Places:    pool,
 		IdleDelay: testIdleDelay,
 		Random:    random,
-		Logger:    slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Logger:    r.logs.Logger(),
 	}
 	r.scaler, err = scaler.New(r.config)
 	if err != nil {
@@ -542,7 +542,7 @@ func TestTheJITConfigurationNeverReachesAnErrorOrALog(t *testing.T) {
 	})
 }
 
-func TestStartAndExitAreLoggedWithNameAndClass(t *testing.T) {
+func TestStartAndExitAreLoggedByIDAndClass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 1)
 		if err := r.scaler.Scale(context.Background(), message(1, 1)); err != nil {
@@ -550,19 +550,56 @@ func TestStartAndExitAreLoggedWithNameAndClass(t *testing.T) {
 		}
 		synctest.Wait()
 		name := r.runtime.Requests()[0].Name
+		time.Sleep(90*time.Second + 500*time.Millisecond)
 		r.runtime.Exit(0)
 		synctest.Wait()
 
-		logs := r.logs.String()
-		for _, want := range []string{"runner started", "runner exited", name, "small"} {
-			if !strings.Contains(logs, want) {
-				t.Fatalf("log lacks %q:\n%s", want, logs)
-			}
-		}
-		if got := strings.Count(logs, name); got != 2 {
-			t.Fatalf("the runner name is logged %d times, want 2", got)
-		}
+		r.logs.CheckAll(t, name, testHost)
+		suffix := name[len(name)-8:]
+		started := onlyEvent(t, r.logs, "runner.started")
+		checkAttributes(t, started, map[string]any{"runner.id": suffix, "runner.class": "small"})
+		exited := onlyEvent(t, r.logs, "runner.exited")
+		checkAttributes(t, exited, map[string]any{"runner.id": suffix, "runner.class": "small", "runner.duration": 90.5, "runner.busy": false})
 	})
+}
+
+func TestTheExitOfARunnerThatTookAJobIsLoggedBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		if err := r.scaler.Scale(context.Background(), message(1, 1)); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		name := r.runtime.Requests()[0].Name
+		if err := r.scaler.Scale(context.Background(), scaler.Message{Started: []string{name}}); err != nil {
+			t.Fatal(err)
+		}
+		r.runtime.Exit(0)
+		synctest.Wait()
+
+		checkAttributes(t, onlyEvent(t, r.logs, "runner.exited"), map[string]any{"runner.busy": true})
+	})
+}
+
+// onlyEvent returns the one record of the event, and fails when there is not exactly one.
+func onlyEvent(t *testing.T, logs *loggingtest.Recorder, event string) loggingtest.Record {
+	t.Helper()
+	records := logs.Events(event)
+	if len(records) != 1 {
+		t.Fatalf("%d %s records, want 1:\n%s", len(records), event, logs)
+	}
+	return records[0]
+}
+
+// checkAttributes reports each attribute of want that the record lacks or holds with another value.
+func checkAttributes(t *testing.T, record loggingtest.Record, want map[string]any) {
+	t.Helper()
+	for key, value := range want {
+		got, ok := record.Attributes[key]
+		if !ok || got.Any() != value {
+			t.Errorf("%s: %s = %v, want %v", record.Event, key, got, value)
+		}
+	}
 }
 
 func TestRunningNeverExceedsTheDesiredCountOrThePlaces(t *testing.T) {
@@ -878,7 +915,7 @@ func TestAStartedRunnerIsNotAdopted(t *testing.T) {
 	})
 }
 
-func TestAdoptAndStopAreLoggedWithNameAndClass(t *testing.T) {
+func TestAdoptAndStopAreLoggedByIDAndClass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 1)
 		r.runtime.Leftovers = []string{leftoverA, leftoverB}
@@ -889,18 +926,13 @@ func TestAdoptAndStopAreLoggedWithNameAndClass(t *testing.T) {
 		r.runtime.ExitName(leftoverA)
 		synctest.Wait()
 
-		logs := r.logs.String()
-		for _, want := range []string{
-			`level=INFO msg="runner adopted" name=` + leftoverA + ` class=small`,
-			`level=INFO msg="runner stopped" name=` + leftoverB + ` class=small`,
-			`level=INFO msg="runner exited" name=` + leftoverA + ` class=small`,
-		} {
-			if !strings.Contains(logs, want) {
-				t.Fatalf("logs lack %q:\n%s", want, logs)
-			}
+		r.logs.CheckAll(t, leftoverA, leftoverB, testHost)
+		checkAttributes(t, onlyEvent(t, r.logs, "runner.adopted"), map[string]any{"runner.id": "aaaaaaaa", "runner.class": "small"})
+		stopped := onlyEvent(t, r.logs, "runner.stopped")
+		checkAttributes(t, stopped, map[string]any{"runner.id": "bbbbbbbb", "runner.class": "small", "runner.stop.reason": "surplus"})
+		if _, ok := stopped.Attributes["runner.idle.duration"]; ok {
+			t.Errorf("a surplus stop carries an idle duration: %v", stopped.Attributes)
 		}
-		if got := strings.Count(logs, "runner adopted"); got != 1 {
-			t.Fatalf("%d adopted records, want 1", got)
-		}
+		checkAttributes(t, onlyEvent(t, r.logs, "runner.exited"), map[string]any{"runner.id": "aaaaaaaa", "runner.busy": true})
 	})
 }

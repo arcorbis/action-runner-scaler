@@ -3,17 +3,29 @@ package podman
 import (
 	"context"
 	"log/slog"
-	"strings"
+
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
+// repairStep is one command of the repair and its name in a log line.
+type repairStep struct {
+	name      string
+	arguments []string
+}
+
 // Repair checks and repairs the container storage, then pulls the image. A failure of one step is logged and does not stop the next.
-func (r *Runtime) Repair(ctx context.Context, image string) {
-	for _, step := range [][]string{{"system", "check", "--repair"}, {"pull", image}} {
-		command := "podman " + strings.Join(step, " ")
-		if _, err := r.output(ctx, step...); err != nil {
-			r.logger().Warn("repair step failed", slog.String("command", command), slog.Any("error", err))
+func (r *Runtime) Repair(ctx context.Context, class runner.ClassName, image string) {
+	steps := []repairStep{
+		{logging.RepairStepSystemCheck, []string{"system", "check", "--repair"}},
+		{logging.RepairStepPull, []string{"pull", image}},
+	}
+	for _, step := range steps {
+		attributes := []any{slog.String(logging.AttributeClass, string(class)), slog.String(logging.AttributeRepairStep, step.name)}
+		if _, err := r.output(ctx, step.arguments...); err != nil {
+			r.logger().Error("repair step failed", append(attributes, logging.Event(logging.EventRepairStepFailed), slog.Any(logging.AttributeError, err))...)
 			continue
 		}
-		r.logger().Info("repair step done", slog.String("command", command))
+		r.logger().Info("repair step done", append(attributes, logging.Event(logging.EventRepairStepDone))...)
 	}
 }

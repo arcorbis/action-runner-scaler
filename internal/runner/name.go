@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
 )
 
 const (
@@ -36,4 +37,10 @@ func NewName(host string, class ClassName, source io.Reader) (string, error) {
 		return "", fmt.Errorf("runner name %q is longer than %d characters", name, maxLength)
 	}
 	return name, nil
+}
+
+// ID returns the random suffix of a runner name, which names the runner in a log line without its host.
+// A name without a dash is its own ID.
+func ID(name string) string {
+	return name[strings.LastIndex(name, "-")+1:]
 }

@@ -3,7 +3,6 @@ package podman_test
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"runtime"
 	"slices"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
@@ -36,6 +36,7 @@ type machineRig struct {
 	commands *podmantest.Commands
 	inner    *runnertest.Runtime
 	machine  *podman.Machine
+	logs     *loggingtest.Recorder
 
 	mu      sync.Mutex
 	stateAt []string
@@ -43,7 +44,7 @@ type machineRig struct {
 
 func newMachineRig(t *testing.T, state string) *machineRig {
 	t.Helper()
-	r := &machineRig{commands: &podmantest.Commands{State: state}}
+	r := &machineRig{commands: &podmantest.Commands{State: state}, logs: loggingtest.New()}
 	r.inner = &runnertest.Runtime{
 		OnRun:     func(runner.Request) { r.recordState() },
 		Leftovers: []string{"listed"},
@@ -52,7 +53,7 @@ func newMachineRig(t *testing.T, state string) *machineRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine.Logger = slog.New(slog.DiscardHandler)
+	machine.Logger = r.logs.Logger()
 	r.machine = machine
 	t.Cleanup(r.inner.ExitAll)
 	return r
@@ -87,6 +88,20 @@ func (r *machineRig) run(t *testing.T, name string) {
 	}
 }
 
+// checkMachineEvent checks every record against the catalogue, and that the event was written once with the machine name.
+func (r *machineRig) checkMachineEvent(t *testing.T, event string) loggingtest.Record {
+	t.Helper()
+	r.logs.CheckAll(t)
+	records := r.logs.Events(event)
+	if len(records) != 1 {
+		t.Fatalf("%d %s records, want 1:\n%s", len(records), event, r.logs)
+	}
+	if got := records[0].Attributes["runner.machine.name"]; got.String() != testMachine {
+		t.Errorf("runner.machine.name = %v, want %s", got, testMachine)
+	}
+	return records[0]
+}
+
 func assertCalls(t *testing.T, commands *podmantest.Commands, want ...string) {
 	t.Helper()
 	if got := commands.Calls(); !slices.Equal(got, want) {
@@ -102,6 +117,7 @@ func TestFirstRunAfterIdleInspectsThenStartsOnceThenRuns(t *testing.T) {
 		if got := r.states(); !slices.Equal(got, []string{"running"}) {
 			t.Fatalf("machine state at the inner Run = %q, want running", got)
 		}
+		r.checkMachineEvent(t, "machine.started")
 	})
 }
 
@@ -180,6 +196,7 @@ func TestLastContainerExitStopsAfterExactlyTheIdleDelay(t *testing.T) {
 		if n := r.commands.Count(stopCall); n != 1 {
 			t.Fatalf("stops = %d later, want 1", n)
 		}
+		r.checkMachineEvent(t, "machine.stopped")
 	})
 }
 
@@ -303,17 +320,16 @@ func TestInnerRunFailureReturnsTheErrorAndLeavesNoContainerCounted(t *testing.T)
 
 func TestStopFailureIsLoggedAndTheNextRunInspectsAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var logs strings.Builder
 		r := newMachineRig(t, "running")
-		r.machine.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 		r.commands.StopErr = errors.New("stop-boom")
 		r.run(t, "a")
 		r.inner.ExitName("a")
 		synctest.Wait()
 		time.Sleep(idleDelay)
 		synctest.Wait()
-		if !strings.Contains(logs.String(), "stop-boom") || !strings.Contains(logs.String(), testMachine) {
-			t.Fatalf("log %q lacks the failure or the machine", logs.String())
+		failed := r.checkMachineEvent(t, "machine.stop.failed")
+		if got := failed.Attributes["error"].String(); !strings.Contains(got, "stop-boom") {
+			t.Fatalf("error = %q, want the failure", got)
 		}
 		r.run(t, "b")
 		assertCalls(t, r.commands, inspectCall, psCall, stopCall, inspectCall)
@@ -441,6 +457,7 @@ func TestIdleExpiryWithAForeignContainerRunningDoesNotStop(t *testing.T) {
 		r.commands.PS = "0123456789ab\n"
 		r.idle(t)
 		assertCalls(t, r.commands, inspectCall, psCall)
+		r.checkMachineEvent(t, "machine.kept")
 		// Nothing runs again until the next zero count.
 		time.Sleep(10 * idleDelay)
 		synctest.Wait()
@@ -470,14 +487,13 @@ func TestIdleExpiryWithNoContainerStopsAfterTheCheck(t *testing.T) {
 
 func TestIdleExpiryWithAFailingPsDoesNotStopAndLogsTheError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var logs strings.Builder
 		r := newMachineRig(t, "running")
-		r.machine.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 		r.commands.PSErr = errors.New("ps-boom")
 		r.idle(t)
 		assertCalls(t, r.commands, inspectCall, psCall)
-		if !strings.Contains(logs.String(), "ps-boom") || !strings.Contains(logs.String(), testMachine) {
-			t.Fatalf("log %q lacks the failure or the machine", logs.String())
+		failed := r.checkMachineEvent(t, "machine.list.failed")
+		if got := failed.Attributes["error"].String(); !strings.Contains(got, "ps-boom") {
+			t.Fatalf("error = %q, want the failure", got)
 		}
 	})
 }

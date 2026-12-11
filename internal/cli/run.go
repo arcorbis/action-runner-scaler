@@ -14,6 +14,7 @@ import (
 
 	"github.com/arcorbis/action-runner-scaler/internal/config"
 	"github.com/arcorbis/action-runner-scaler/internal/github"
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
@@ -40,6 +41,7 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	if err != nil {
 		return err
 	}
+	logger.Info("scaler started", logging.Event(logging.EventScalerStarted), slog.Int(logging.AttributeClassCount, len(cfg.Classes)))
 	token, err := deps.LoadToken(cfg.BootstrapTokenPath)
 	if err != nil {
 		return err
@@ -73,9 +75,14 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	if err != nil {
 		return err
 	}
-	return serve(ctx, classes, func(ctx context.Context, class runner.Class) error {
+	err = serve(ctx, classes, func(ctx context.Context, class runner.Class) error {
 		return serveClass(ctx, class, ids[class.Name], cfg, deps, client, pool, runtime, repairer, logger)
 	})
+	if err != nil {
+		return err
+	}
+	logger.Info("scaler stopped", logging.Event(logging.EventScalerStopped))
+	return nil
 }
 
 // newRuntime returns the podman runtime, wrapped by the machine when the configuration names one,
@@ -141,14 +148,15 @@ func serveClass(ctx context.Context, class runner.Class, scaleSetID int, cfg con
 	}
 	defer func() {
 		if err := session.Close(context.WithoutCancel(ctx)); err != nil {
-			logger.Error("close the message session failed", slog.String("class", string(class.Name)), slog.Any("error", err))
+			logger.Error("close the message session failed", logging.Event(logging.EventSessionCloseFailed),
+				slog.String(logging.AttributeClass, string(class.Name)), slog.Any(logging.AttributeError, err))
 		}
 	}()
 	maximum := cfg.Classes[class.Name]
 	listening, err := deps.NewListener(session, listener.Config{
 		ScaleSetID: scaleSetID,
 		MaxRunners: maximum,
-		Logger:     logger.With("event_name", "listener.message").WithGroup("listener"),
+		Logger:     logger.With(logging.Event(logging.EventListenerMessage)).WithGroup("listener"),
 	})
 	if err != nil {
 		return fmt.Errorf("create the listener: %w", err)
@@ -175,6 +183,9 @@ func serveClass(ctx context.Context, class runner.Class, scaleSetID int, cfg con
 	if err := scale.Adopt(ctx); err != nil {
 		return err
 	}
-	logger.Info("serving the scale set", slog.String("class", string(class.Name)), slog.Int("scaleSetID", scaleSetID), slog.Int("maxRunners", maximum))
+	logger.Info("serving the scale set", logging.Event(logging.EventScaleSetServing),
+		slog.String(logging.AttributeClass, string(class.Name)),
+		slog.Int(logging.AttributeScaleSetID, scaleSetID),
+		slog.Int(logging.AttributeScaleSetMaxRunners, maximum))
 	return listening.Run(ctx, github.Messages{Scaler: scale})
 }

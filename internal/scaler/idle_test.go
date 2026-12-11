@@ -63,11 +63,9 @@ func TestAnIdleRunnerPastTheDelayWithNoJobIsStoppedOnce(t *testing.T) {
 		if got := r.runtime.Stopped(); !slices.Equal(got, []string{name}) {
 			t.Fatalf("Stop calls = %v, want [%s] once", got, name)
 		}
-		logs := r.logs.String()
-		want := `level=INFO msg="runner stopped as idle" name=` + name + ` class=small idle=1m1s`
-		if !strings.Contains(logs, want) {
-			t.Fatalf("logs lack %q:\n%s", want, logs)
-		}
+		r.logs.CheckAll(t, name, testHost)
+		stopped := onlyEvent(t, r.logs, "runner.stopped")
+		checkAttributes(t, stopped, map[string]any{"runner.id": name[len(name)-8:], "runner.class": "small", "runner.stop.reason": "idle", "runner.idle.duration": 61.0})
 	})
 }
 

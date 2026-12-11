@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
@@ -29,8 +30,8 @@ type Configs interface {
 
 // Repairer repairs the container runtime of a paused class.
 type Repairer interface {
-	// Repair checks and repairs the runtime, then pulls the image. It logs each failure and returns once every step ran.
-	Repair(ctx context.Context, image string)
+	// Repair checks and repairs the runtime, then pulls the image. It logs each step with the class and returns once every step ran.
+	Repair(ctx context.Context, class runner.ClassName, image string)
 }
 
 // Message is what the scale set reports in one poll. The zero value reports nothing.
@@ -60,7 +61,7 @@ type Config struct {
 	Now func() time.Time
 	// Random is the source of the runner name suffix. Nil reads from the system random generator.
 	Random io.Reader
-	// Logger receives one record per runner start, adoption, surplus stop and exit. Nil discards them.
+	// Logger receives one record per runner start, adoption, stop and exit, and per pause of the class. Nil discards them.
 	Logger *slog.Logger
 }
 
@@ -199,7 +200,9 @@ func (s *Scaler) stopIdle(ctx context.Context) error {
 			r.stopping = true
 		}
 		s.countedMu.Unlock()
-		s.logger.Info("runner stopped as idle", slog.String("name", c.name), slog.String("class", string(s.config.Class.Name)), slog.Duration("idle", c.waited))
+		s.logger.Info("runner stopped", s.runnerAttributes(logging.EventRunnerStopped, c.name,
+			slog.String(logging.AttributeStopReason, logging.StopReasonIdle),
+			logging.Seconds(logging.AttributeIdleDuration, c.waited))...)
 	}
 	return errors.Join(failures...)
 }
@@ -237,7 +240,7 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 		release()
 		return false, fmt.Errorf("start runner %s: %w", name, err)
 	}
-	s.track(ctx, "runner started", name, false, exited, release)
+	s.track(ctx, logging.EventRunnerStarted, name, false, exited, release)
 	return true, nil
 }
 
@@ -270,27 +273,40 @@ func (zeroes) Read(p []byte) (int, error) {
 }
 
 // track counts a runner, logs the event, and releases its place once exited is closed.
+// The event is runner.started or runner.adopted.
 // A runner started now is idle until a job starts on it; an adopted one is busy.
 // An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit.
 func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited <-chan struct{}, release func()) {
+	entry := &tracked{started: time.Now(), busy: busy}
 	s.countedMu.Lock()
-	s.counted[name] = &tracked{started: time.Now(), busy: busy}
+	s.counted[name] = entry
 	s.countedMu.Unlock()
 	s.running.Add(1)
-	s.logger.Info(event, slog.String("name", name), slog.String("class", string(s.config.Class.Name)))
+	s.logger.Info(strings.ReplaceAll(event, ".", " "), s.runnerAttributes(event, name)...)
 	go func() {
 		<-exited
 		s.running.Add(-1)
 		s.countedMu.Lock()
-		r := s.counted[name]
 		delete(s.counted, name)
+		busy, stopping := entry.busy, entry.stopping
 		s.countedMu.Unlock()
 		release()
-		s.logger.Info("runner exited", slog.String("name", name), slog.String("class", string(s.config.Class.Name)))
-		if r != nil && !r.busy && !r.stopping && ctx.Err() == nil {
+		s.logger.Info("runner exited", s.runnerAttributes(logging.EventRunnerExited, name,
+			logging.Seconds(logging.AttributeDuration, time.Since(entry.started)),
+			slog.Bool(logging.AttributeBusy, busy))...)
+		if !busy && !stopping && ctx.Err() == nil {
 			s.earlyExit(ctx, name)
 		}
 	}()
+}
+
+// runnerAttributes returns the event, the runner ID and the class, followed by more.
+func (s *Scaler) runnerAttributes(event, name string, more ...any) []any {
+	return append([]any{
+		logging.Event(event),
+		slog.String(logging.AttributeRunnerID, runner.ID(name)),
+		slog.String(logging.AttributeClass, string(s.config.Class.Name)),
+	}, more...)
 }
 
 func (s *Scaler) isCounted(name string) bool {
@@ -320,7 +336,8 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 				failures = append(failures, fmt.Errorf("stop surplus container %s: %w", name, err))
 				continue
 			}
-			s.logger.Info("runner stopped", slog.String("name", name), slog.String("class", string(class)))
+			s.logger.Info("runner stopped", s.runnerAttributes(logging.EventRunnerStopped, name,
+				slog.String(logging.AttributeStopReason, logging.StopReasonSurplus))...)
 			continue
 		}
 		if err != nil {
@@ -333,7 +350,7 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("wait for container %s: %w", name, err))
 			continue
 		}
-		s.track(ctx, "runner adopted", name, true, exited, release)
+		s.track(ctx, logging.EventRunnerAdopted, name, true, exited, release)
 	}
 	return errors.Join(failures...)
 }

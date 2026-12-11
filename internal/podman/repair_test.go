@@ -2,10 +2,12 @@ package podman_test
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
@@ -26,37 +28,48 @@ func repairArguments(t *testing.T, r *rig) [][]string {
 
 func TestRepairChecksTheStorageThenPullsTheImage(t *testing.T) {
 	r := newRig(t)
-	r.runtime.Repair(context.Background(), repairImage)
+	r.runtime.Repair(context.Background(), "small", repairImage)
 	want := [][]string{{"system", "check", "--repair"}, {"pull", repairImage}}
 	if got := repairArguments(t, r); !slices.EqualFunc(got, want, slices.Equal) {
 		t.Fatalf("calls = %q, want %q", got, want)
 	}
-	logs := r.logs.String()
-	for _, command := range []string{"podman system check --repair", "podman pull " + repairImage} {
-		if !strings.Contains(logs, "repair step done") || !strings.Contains(logs, command) {
-			t.Errorf("logs lack the done step %q: %s", command, logs)
-		}
+	r.logs.CheckAll(t, repairImage)
+	if got := repairSteps(r.logs.Events("repair.step.done")); !slices.Equal(got, []string{"system_check", "pull"}) {
+		t.Fatalf("done steps = %q, want system_check then pull", got)
 	}
 }
 
 func TestARepairFailureIsLoggedAndTheNextStepRuns(t *testing.T) {
 	r := newRig(t)
 	r.runtime = withEnvironment(t, r, podmantest.Exit+"=125", podmantest.Stderr+"=storage-0f3a9c71")
-	r.runtime.Repair(context.Background(), repairImage)
+	r.runtime.Repair(context.Background(), "small", repairImage)
 	if got := len(repairArguments(t, r)); got != 2 {
 		t.Fatalf("%d calls, want both steps after a failure", got)
 	}
-	var failures int
-	for _, line := range strings.Split(r.logs.String(), "\n") {
-		if !strings.Contains(line, "storage-0f3a9c71") {
+	r.logs.CheckAll(t, repairImage)
+	failures := r.logs.Events("repair.step.failed")
+	if got := repairSteps(failures); !slices.Equal(got, []string{"system_check", "pull"}) {
+		t.Fatalf("failed steps = %q, want system_check then pull", got)
+	}
+	for _, failure := range failures {
+		if failure.Level != slog.LevelError {
+			t.Errorf("repair failure logged at %s, want ERROR", failure.Level)
+		}
+		if !strings.Contains(failure.Attributes["error"].String(), "storage-0f3a9c71") {
+			t.Errorf("repair failure lacks its error: %v", failure.Attributes)
+		}
+	}
+}
+
+// repairSteps returns the class-checked step of each record: a record of another class gives an empty step.
+func repairSteps(records []loggingtest.Record) []string {
+	var steps []string
+	for _, record := range records {
+		if record.Attributes["runner.class"].String() != "small" {
+			steps = append(steps, "")
 			continue
 		}
-		failures++
-		if !strings.Contains(line, "level=WARN") {
-			t.Errorf("repair failure logged below WARN: %q", line)
-		}
+		steps = append(steps, record.Attributes["runner.repair.step"].String())
 	}
-	if failures != 2 {
-		t.Fatalf("%d failures logged, want 2: %s", failures, r.logs.String())
-	}
+	return steps
 }

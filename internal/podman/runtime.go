@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
@@ -68,7 +69,15 @@ func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{
 		// A non-zero exit is an ExitError; the code is logged, so the error adds nothing.
 		_ = command.Wait()
 		// ExitCode is -1 for a process killed by a signal.
-		r.logger().Info("runner container exited", slog.String("name", name), slog.Int("exit_code", command.ProcessState.ExitCode()))
+		code := command.ProcessState.ExitCode()
+		level := slog.LevelInfo
+		if code != 0 {
+			level = slog.LevelWarn
+		}
+		r.logger().Log(context.Background(), level, "runner container exited",
+			logging.Event(logging.EventRunnerContainerExited),
+			slog.String(logging.AttributeRunnerID, runner.ID(name)),
+			slog.Int(logging.AttributeExitCode, code))
 		close(exited)
 	}()
 	return exited, nil

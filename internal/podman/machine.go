@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
@@ -155,7 +156,7 @@ func (m *Machine) ensure(ctx context.Context) error {
 	if _, err := m.commands.Output(ctx, "machine", "start", m.name); err != nil {
 		return fmt.Errorf("start podman machine %s: %w", m.name, err)
 	}
-	m.logger().Info("podman machine started", slog.String("machine", m.name))
+	m.logger().Info("podman machine started", m.attributes(logging.EventMachineStarted)...)
 	return nil
 }
 
@@ -187,19 +188,24 @@ func (m *Machine) expire(generation uint64) {
 	// The machine is shared: a container of another service keeps it running.
 	foreign, err := m.commands.Output(context.Background(), "ps", "--quiet")
 	if err != nil {
-		m.logger().Error("list podman containers failed, machine kept", slog.String("machine", m.name), slog.Any("error", err))
+		m.logger().Error("list podman containers failed, machine kept", m.attributes(logging.EventMachineListFailed, slog.Any(logging.AttributeError, err))...)
 		return
 	}
 	if strings.TrimSpace(foreign) != "" {
-		m.logger().Info("podman machine kept: a container runs", slog.String("machine", m.name))
+		m.logger().Info("podman machine kept: a container runs", m.attributes(logging.EventMachineKept)...)
 		return
 	}
 	// A shutdown never interrupts the stop: the machine would stay up for nothing.
 	if _, err := m.commands.Output(context.Background(), "machine", "stop", m.name); err != nil {
-		m.logger().Error("stop podman machine failed", slog.String("machine", m.name), slog.Any("error", err))
+		m.logger().Error("stop podman machine failed", m.attributes(logging.EventMachineStopFailed, slog.Any(logging.AttributeError, err))...)
 		return
 	}
-	m.logger().Info("podman machine stopped", slog.String("machine", m.name))
+	m.logger().Info("podman machine stopped", m.attributes(logging.EventMachineStopped)...)
+}
+
+// attributes returns the event and the machine name, followed by more.
+func (m *Machine) attributes(event string, more ...any) []any {
+	return append([]any{logging.Event(event), slog.String(logging.AttributeMachineName, m.name)}, more...)
 }
 
 func (m *Machine) logger() *slog.Logger {
