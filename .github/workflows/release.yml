@@ -17,7 +17,7 @@ jobs:
     steps:
       - name: Release
         id: release
-        uses: arcorbis/actions/release@v1.3.0
+        uses: arcorbis/actions/release@v1.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -34,7 +34,7 @@ jobs:
       statuses: read
     steps:
       - name: Merge
-        uses: arcorbis/actions/merge-release@v1.3.0
+        uses: arcorbis/actions/merge-release@v1.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -48,7 +48,7 @@ jobs:
       contents: read
     steps:
       - name: Merge back
-        uses: arcorbis/actions/merge-back@v1.3.0
+        uses: arcorbis/actions/merge-back@v1.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
