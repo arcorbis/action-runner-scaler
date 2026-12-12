@@ -11,6 +11,8 @@ const (
 	AttributeClass               = "runner.class"
 	AttributeScaleSetID          = "runner.scale_set.id"
 	AttributeScaleSetMaxRunners  = "runner.scale_set.max_runners"
+	AttributeScaleSetLabels      = "runner.scale_set.labels"
+	AttributeReplacedLabels      = "runner.scale_set.replaced_labels"
 	AttributeRunnerID            = "runner.id"
 	AttributeExitCode            = "process.exit.code"
 	AttributeDuration            = "runner.duration"

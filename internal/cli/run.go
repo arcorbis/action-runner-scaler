@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"github.com/actions/scaleset"
@@ -78,12 +79,22 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	if err != nil {
 		return fmt.Errorf("create the GitHub client: %w", err)
 	}
-	ids, err := github.EnsureScaleSets(ctx, client, cfg.RunnerGroup, cfg.Host, cfg.Architecture, classes)
+	sets, err := github.EnsureScaleSets(ctx, client, cfg.RunnerGroup, cfg.Host, cfg.Architecture, classes)
 	if err != nil {
 		return err
 	}
+	for _, b := range backends {
+		set := sets[b.class.Name]
+		if set.ReplacedLabels != nil {
+			logger.Warn("scale set created again, because GitHub kept its labels after an update", logging.Event(logging.EventScaleSetReplaced),
+				slog.String(logging.AttributeClass, string(b.class.Name)),
+				slog.Int(logging.AttributeScaleSetID, set.ID),
+				slog.String(logging.AttributeScaleSetLabels, strings.Join(set.Labels, ",")),
+				slog.String(logging.AttributeReplacedLabels, strings.Join(set.ReplacedLabels, ",")))
+		}
+	}
 	err = serve(ctx, logger, backends, func(ctx context.Context, b backend) error {
-		return serveClass(ctx, b, ids[b.class.Name], cfg, deps, client, pool, logger)
+		return serveClass(ctx, b, sets[b.class.Name], cfg, deps, client, pool, logger)
 	})
 	if err != nil {
 		return err
@@ -190,8 +201,9 @@ func serve(ctx context.Context, logger *slog.Logger, backends []backend, serveOn
 }
 
 // serveClass runs the listener of one class. Its session closes after the listener returned, with a context that outlives the cancel.
-func serveClass(ctx context.Context, b backend, scaleSetID int, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, logger *slog.Logger) error {
+func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, logger *slog.Logger) error {
 	class := b.class
+	scaleSetID := set.ID
 	session, err := client.MessageSessionClient(ctx, scaleSetID, cfg.Host)
 	if err != nil {
 		return fmt.Errorf("open the message session: %w", err)
@@ -206,7 +218,9 @@ func serveClass(ctx context.Context, b backend, scaleSetID int, cfg config.Confi
 	listening, err := deps.NewListener(session, listener.Config{
 		ScaleSetID: scaleSetID,
 		MaxRunners: maximum,
-		Logger:     logger.With(logging.Event(logging.EventListenerMessage)).WithGroup("listener"),
+		Logger: logger.With(logging.Event(logging.EventListenerMessage),
+			slog.String(logging.AttributeClass, string(class.Name)),
+			slog.Int(logging.AttributeScaleSetID, scaleSetID)).WithGroup("listener"),
 	})
 	if err != nil {
 		return fmt.Errorf("create the listener: %w", err)
@@ -236,6 +250,7 @@ func serveClass(ctx context.Context, b backend, scaleSetID int, cfg config.Confi
 	logger.Info("serving the scale set", logging.Event(logging.EventScaleSetServing),
 		slog.String(logging.AttributeClass, string(class.Name)),
 		slog.Int(logging.AttributeScaleSetID, scaleSetID),
+		slog.String(logging.AttributeScaleSetLabels, strings.Join(set.Labels, ",")),
 		slog.Int(logging.AttributeScaleSetMaxRunners, maximum))
 	return listening.Run(ctx, github.Messages{Scaler: scale})
 }

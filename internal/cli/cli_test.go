@@ -195,12 +195,21 @@ type fakeClient struct {
 	closeError error
 	// created holds the scale sets created, in order.
 	created []scaleset.RunnerScaleSet
+	// stale is a scale set GitHub already holds, whose labels an update keeps.
+	stale *scaleset.RunnerScaleSet
+	// deleted holds the IDs of the scale sets deleted, in order.
+	deleted []int
 }
 
 func (c *fakeClient) GetRunnerGroupByName(context.Context, string) (*scaleset.RunnerGroup, error) {
 	return nil, errors.New("unused")
 }
-func (c *fakeClient) GetRunnerScaleSet(context.Context, int, string) (*scaleset.RunnerScaleSet, error) {
+func (c *fakeClient) GetRunnerScaleSet(_ context.Context, _ int, name string) (*scaleset.RunnerScaleSet, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stale != nil && c.stale.Name == name {
+		return c.stale, nil
+	}
 	return nil, nil
 }
 func (c *fakeClient) CreateRunnerScaleSet(_ context.Context, set *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
@@ -208,10 +217,22 @@ func (c *fakeClient) CreateRunnerScaleSet(_ context.Context, set *scaleset.Runne
 	c.created = append(c.created, *set)
 	c.mu.Unlock()
 	name := strings.TrimPrefix(set.Name, "canary-host-")
-	return &scaleset.RunnerScaleSet{ID: scaleSetIDs[runner.ClassName(name)], Name: set.Name}, nil
+	return &scaleset.RunnerScaleSet{ID: scaleSetIDs[runner.ClassName(name)], Name: set.Name, Labels: set.Labels}, nil
 }
 func (c *fakeClient) UpdateRunnerScaleSet(context.Context, int, *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
-	return nil, errors.New("unused")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stale == nil {
+		return nil, errors.New("unused")
+	}
+	return c.stale, nil
+}
+func (c *fakeClient) DeleteRunnerScaleSet(_ context.Context, id int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deleted = append(c.deleted, id)
+	c.stale = nil
+	return nil
 }
 func (c *fakeClient) MessageSessionClient(_ context.Context, id int, owner string) (github.Session, error) {
 	c.mu.Lock()
@@ -857,7 +878,7 @@ func TestRunWritesTheLogDataModelForItsOwnLinesAndTheListeners(t *testing.T) {
 		if serving["severity_text"] != "INFO" || serving["severity_number"] != float64(9) {
 			t.Errorf("severity = %v %v, want INFO 9", serving["severity_text"], serving["severity_number"])
 		}
-		wantServing := map[string]any{"runner.class": "small", "runner.scale_set.id": float64(11), "runner.scale_set.max_runners": float64(1)}
+		wantServing := map[string]any{"runner.class": "small", "runner.scale_set.id": float64(11), "runner.scale_set.labels": "self-hosted,Linux,ARM64,small", "runner.scale_set.max_runners": float64(1)}
 		if got := attributesOf(serving); !maps.Equal(got, wantServing) {
 			t.Errorf("scaleset.serving attributes = %v, want %v", got, wantServing)
 		}
@@ -875,6 +896,49 @@ func TestRunWritesTheLogDataModelForItsOwnLinesAndTheListeners(t *testing.T) {
 		if attributes, _ := message["attributes"].(map[string]any); attributes["listener.lastMessageID"] != float64(5) {
 			t.Errorf("listener attributes = %v, want listener.lastMessageID 5", message["attributes"])
 		}
+	})
+}
+
+func TestRunWarnsOfAScaleSetCreatedAgainAndNamesItsLabels(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(credentials.Key{})
+		h.client.stale = &scaleset.RunnerScaleSet{ID: 7, Name: "canary-host-small", Labels: []scaleset.Label{{Type: "System", Name: "small"}, {Type: "System", Name: "linux"}}}
+		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		var stderr bytes.Buffer
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &stderr) }()
+		synctest.Wait()
+		l := h.listener(11)
+		if l == nil {
+			t.Fatal("no listener for the small class")
+		}
+		l.config.Logger.Info("message received")
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		if !slices.Equal(h.client.deleted, []int{7}) {
+			t.Errorf("deleted %v, want the stale scale set 7", h.client.deleted)
+		}
+		lines := logLines(t, stderr.String())
+		replaced := linesWithEvent(lines, "scaleset.replaced")
+		if len(replaced) != 1 || replaced[0]["severity_text"] != "WARN" {
+			t.Fatalf("scaleset.replaced lines = %v, want one WARN", replaced)
+		}
+		want := map[string]any{"runner.class": "small", "runner.scale_set.id": float64(11), "runner.scale_set.labels": "self-hosted,Linux,ARM64,small", "runner.scale_set.replaced_labels": "small,linux"}
+		got := attributesOf(replaced[0])
+		for key, value := range want {
+			if got[key] != value {
+				t.Errorf("scaleset.replaced %s = %v, want %v", key, got[key], value)
+			}
+		}
+		message := lineWithBody(t, lines, "message received")
+		if got := attributesOf(message); got["runner.scale_set.id"] != float64(11) || got["runner.class"] != "small" {
+			t.Errorf("listener attributes = %v, want the class small and the scale set 11", got)
+		}
+		loggingtest.CheckLines(t, stderr.String(), "canary-host")
 	})
 }
 

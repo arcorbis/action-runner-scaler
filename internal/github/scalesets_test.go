@@ -32,6 +32,15 @@ func typed(names ...string) []scaleset.Label {
 	return out
 }
 
+// idsOf returns the scale set ID of each class.
+func idsOf(sets map[runner.ClassName]github.ScaleSet) map[runner.ClassName]int {
+	ids := make(map[runner.ClassName]int, len(sets))
+	for class, set := range sets {
+		ids[class] = set.ID
+	}
+	return ids
+}
+
 func TestEnsureCreatesAbsentScaleSets(t *testing.T) {
 	fake := &fakeClient{groups: map[string]int{"homelab": 7}}
 	ids, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes())
@@ -50,7 +59,7 @@ func TestEnsureCreatesAbsentScaleSets(t *testing.T) {
 		t.Fatalf("updates = %+v, want none", fake.updates)
 	}
 	wantIDs := map[runner.ClassName]int{"small": 101, "medium": 102, "large": 103}
-	if !maps.Equal(ids, wantIDs) {
+	if !maps.Equal(idsOf(ids), wantIDs) {
 		t.Fatalf("ids = %v, want %v", ids, wantIDs)
 	}
 	for _, get := range fake.gets {
@@ -77,8 +86,84 @@ func TestEnsureReusesAScaleSetWithTheSameLabelsInAnyOrder(t *testing.T) {
 		t.Fatalf("creates = %+v, updates = %+v, want none", fake.creates, fake.updates)
 	}
 	wantIDs := map[runner.ClassName]int{"small": 11, "medium": 12, "large": 13}
-	if !maps.Equal(ids, wantIDs) {
+	if !maps.Equal(idsOf(ids), wantIDs) {
 		t.Fatalf("ids = %v, want %v", ids, wantIDs)
+	}
+}
+
+func TestEnsureReusesAScaleSetWhoseLabelsDifferOnlyInCase(t *testing.T) {
+	fake := &fakeClient{
+		groups:   map[string]int{"homelab": 7},
+		existing: map[string]*scaleset.RunnerScaleSet{"host1-small": {ID: 11, Name: "host1-small", Labels: typed("Self-Hosted", "linux", "arm64", "SMALL")}},
+	}
+	small, err := runner.LookupClass("small")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sets, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, []runner.Class{small})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.creates) != 0 || len(fake.updates) != 0 || len(fake.deletes) != 0 {
+		t.Fatalf("creates = %+v, updates = %+v, deletes = %v, want none", fake.creates, fake.updates, fake.deletes)
+	}
+	if sets["small"].ID != 11 || sets["small"].Name != "host1-small" {
+		t.Fatalf("scale set = %+v, want host1-small with ID 11", sets["small"])
+	}
+}
+
+func TestEnsureCreatesAgainAScaleSetWhoseLabelsTheUpdateKept(t *testing.T) {
+	fake := &fakeClient{
+		groups:     map[string]int{"homelab": 7},
+		existing:   map[string]*scaleset.RunnerScaleSet{"host1-small": {ID: 11, Name: "host1-small", Labels: typed("small", "linux", "ARM64")}},
+		keepLabels: true,
+	}
+	small, err := runner.LookupClass("small")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sets, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, []runner.Class{small})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.updates) != 1 {
+		t.Fatalf("updates = %+v, want one", fake.updates)
+	}
+	if !reflect.DeepEqual(fake.deletes, []int{11}) {
+		t.Fatalf("deletes = %v, want [11]", fake.deletes)
+	}
+	want := []scaleset.RunnerScaleSet{{Name: "host1-small", RunnerGroupID: 7, Labels: labels("self-hosted", "Linux", "ARM64", "small"), RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}}}
+	if !reflect.DeepEqual(fake.creates, want) {
+		t.Fatalf("creates = %+v, want %+v", fake.creates, want)
+	}
+	wantSet := github.ScaleSet{ID: 101, Name: "host1-small", Labels: []string{"self-hosted", "Linux", "ARM64", "small"}, ReplacedLabels: []string{"small", "linux", "ARM64"}}
+	if !reflect.DeepEqual(sets["small"], wantSet) {
+		t.Fatalf("scale set = %+v, want %+v", sets["small"], wantSet)
+	}
+}
+
+func TestEnsureNamesTheClassWhoseDeleteFails(t *testing.T) {
+	cause := errors.New("runners still registered")
+	fake := &fakeClient{
+		groups:     map[string]int{"homelab": 7},
+		existing:   map[string]*scaleset.RunnerScaleSet{"host1-medium": {ID: 12, Name: "host1-medium", Labels: typed("medium")}},
+		keepLabels: true,
+		deleteErr:  cause,
+	}
+	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes()[1:2])
+	if err == nil || !strings.Contains(err.Error(), `size class "medium"`) || !errors.Is(err, cause) {
+		t.Fatalf("error = %v, want one naming medium and wrapping the cause", err)
+	}
+	if len(fake.creates) != 0 {
+		t.Fatalf("creates = %+v, want none after a failed delete", fake.creates)
+	}
+}
+
+func TestEnsureRefusesAScaleSetCreatedWithoutAWantedLabel(t *testing.T) {
+	fake := &fakeClient{groups: map[string]int{"homelab": 7}, dropOnCreate: "self-hosted"}
+	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes()[:1])
+	if err == nil || !strings.Contains(err.Error(), `size class "small"`) || !strings.Contains(err.Error(), "self-hosted") {
+		t.Fatalf("error = %v, want one naming small and the dropped label", err)
 	}
 }
 
@@ -107,14 +192,14 @@ func TestEnsureUpdatesAScaleSetWithOtherLabels(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(fake.creates) != 0 {
-				t.Fatalf("creates = %+v, want none", fake.creates)
+			if len(fake.creates) != 0 || len(fake.deletes) != 0 {
+				t.Fatalf("creates = %+v, deletes = %v, want none", fake.creates, fake.deletes)
 			}
 			want := []updateCall{{11, scaleset.RunnerScaleSet{Name: "host1-small", RunnerGroupID: 7, Labels: labels("self-hosted", "Linux", "ARM64", "small"), RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}}}}
 			if !reflect.DeepEqual(fake.updates, want) {
 				t.Fatalf("updates = %+v, want %+v", fake.updates, want)
 			}
-			if ids["small"] != 11 {
+			if ids["small"].ID != 11 || ids["small"].ReplacedLabels != nil {
 				t.Fatalf("ids = %v, want small = 11", ids)
 			}
 		})
@@ -196,17 +281,23 @@ type updateCall struct {
 }
 
 type fakeClient struct {
-	groups      map[string]int
-	existing    map[string]*scaleset.RunnerScaleSet
-	createErr   map[string]error
-	updateErr   error
-	getErr      error
-	nilGroup    bool
-	groupLookup []string
-	gets        []getCall
-	creates     []scaleset.RunnerScaleSet
-	updates     []updateCall
-	nextID      int
+	groups    map[string]int
+	existing  map[string]*scaleset.RunnerScaleSet
+	createErr map[string]error
+	updateErr error
+	deleteErr error
+	// keepLabels makes an update answer the labels the scale set had, as GitHub does (actions/scaleset#140).
+	keepLabels bool
+	// dropOnCreate is a label that a create leaves out of the scale set.
+	dropOnCreate string
+	deletes      []int
+	getErr       error
+	nilGroup     bool
+	groupLookup  []string
+	gets         []getCall
+	creates      []scaleset.RunnerScaleSet
+	updates      []updateCall
+	nextID       int
 }
 
 type getCall struct {
@@ -242,7 +333,18 @@ func (f *fakeClient) CreateRunnerScaleSet(_ context.Context, scaleSet *scaleset.
 	f.nextID++
 	created := *scaleSet
 	created.ID = 100 + f.nextID
+	created.Labels = nil
+	for _, label := range scaleSet.Labels {
+		if label.Name != f.dropOnCreate {
+			created.Labels = append(created.Labels, label)
+		}
+	}
 	return &created, nil
+}
+
+func (f *fakeClient) DeleteRunnerScaleSet(_ context.Context, id int) error {
+	f.deletes = append(f.deletes, id)
+	return f.deleteErr
 }
 
 func (f *fakeClient) UpdateRunnerScaleSet(_ context.Context, id int, scaleSet *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error) {
@@ -252,5 +354,12 @@ func (f *fakeClient) UpdateRunnerScaleSet(_ context.Context, id int, scaleSet *s
 	}
 	updated := *scaleSet
 	updated.ID = id
+	if f.keepLabels {
+		for _, existing := range f.existing {
+			if existing.ID == id {
+				updated.Labels = existing.Labels
+			}
+		}
+	}
 	return &updated, nil
 }

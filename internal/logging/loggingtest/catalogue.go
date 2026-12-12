@@ -34,12 +34,13 @@ var errorOptional = map[string]slog.Kind{"exception.message": slog.KindString}
 
 // Catalogue is the event catalogue of arcorbis/homelab-infra#65.
 var Catalogue = map[string]Want{
-	"listener.message":        {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn, slog.LevelError}, Prefix: "listener."},
+	"listener.message":        {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn, slog.LevelError}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.scale_set.id": slog.KindInt64}, Prefix: "listener."},
 	"scaler.started":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class.count": slog.KindInt64}},
 	"scaler.stopped":          {Levels: []slog.Level{slog.LevelInfo}},
 	"scaler.failed":           {Levels: []slog.Level{logging.LevelFatal}, Attributes: withError(nil), Optional: errorOptional},
 	"scaler.panicked":         {Levels: []slog.Level{logging.LevelFatal}, Attributes: map[string]slog.Kind{"exception.type": slog.KindString, "exception.stacktrace": slog.KindString}},
-	"scaleset.serving":        {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.scale_set.id": slog.KindInt64, "runner.scale_set.max_runners": slog.KindInt64}},
+	"scaleset.serving":        {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.scale_set.id": slog.KindInt64, "runner.scale_set.labels": slog.KindString, "runner.scale_set.max_runners": slog.KindInt64}},
+	"scaleset.replaced":       {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.scale_set.id": slog.KindInt64, "runner.scale_set.labels": slog.KindString, "runner.scale_set.replaced_labels": slog.KindString}},
 	"session.close.failed":    {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.class": slog.KindString}), Optional: errorOptional},
 	"runner.started":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
 	"runner.adopted":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},

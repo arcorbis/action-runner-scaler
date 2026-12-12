@@ -166,9 +166,10 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `scaler.stopped` | INFO | none; written when a cancel stopped every class |
 | `scaler.failed` | FATAL | `error.type`, `exception.*`; written when `run` returns an error, before the exit with code 1 |
 | `scaler.panicked` | FATAL | `exception.type`, `exception.stacktrace`; written on a panic in a goroutine of the scaler, before the exit with code 2 |
-| `scaleset.serving` | INFO | `runner.class`, `runner.scale_set.id`, `runner.scale_set.max_runners` |
+| `scaleset.serving` | INFO | `runner.class`, `runner.scale_set.id`, `runner.scale_set.labels` (comma-separated, as GitHub holds them), `runner.scale_set.max_runners` |
+| `scaleset.replaced` | WARN | `runner.class`, `runner.scale_set.id`, `runner.scale_set.labels`, `runner.scale_set.replaced_labels`; written when an update left the old labels of a scale set ([actions/scaleset#140](https://github.com/actions/scaleset/issues/140)) and the scale set was deleted and created again |
 | `session.close.failed` | ERROR | `runner.class`, `error.type`, `exception.*` |
-| `listener.message` | as the library writes it | the library's attributes, under `listener.` |
+| `listener.message` | as the library writes it | `runner.class`, `runner.scale_set.id`, and the library's attributes, under `listener.` |
 | `runner.started` | INFO | `runner.id`, `runner.class` |
 | `runner.adopted` | INFO | `runner.id`, `runner.class` |
 | `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` |

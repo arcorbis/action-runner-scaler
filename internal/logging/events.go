@@ -9,6 +9,7 @@ const (
 	EventScalerFailed          = "scaler.failed"
 	EventScalerPanicked        = "scaler.panicked"
 	EventScaleSetServing       = "scaleset.serving"
+	EventScaleSetReplaced      = "scaleset.replaced"
 	EventSessionCloseFailed    = "session.close.failed"
 	EventListenerMessage       = "listener.message"
 	EventRunnerStarted         = "runner.started"
