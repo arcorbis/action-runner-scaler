@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.3.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.2.0...v1.3.0) (2026-12-12)
+
+
+### Features
+
+* **cli:** serve the macos scale set with the tart runtime ([#97](https://github.com/arcorbis/action-runner-scaler/issues/97)) ([1df33fb](https://github.com/arcorbis/action-runner-scaler/commit/1df33fbe97d0255eb4cc5e24fb05c1b790f9086a)), closes [#65](https://github.com/arcorbis/action-runner-scaler/issues/65)
+* **config:** read the macos backend ([#96](https://github.com/arcorbis/action-runner-scaler/issues/96)) ([b3a7b10](https://github.com/arcorbis/action-runner-scaler/commit/b3a7b10d0c1d3da2f25714b7e2eee9fae5ef5199)), closes [#63](https://github.com/arcorbis/action-runner-scaler/issues/63)
+* **logging:** name every event and its attributes ([#91](https://github.com/arcorbis/action-runner-scaler/issues/91)) ([6bb39df](https://github.com/arcorbis/action-runner-scaler/commit/6bb39df1285d6dbf626d0b2ba6e341e8dff03eb8)), closes [#83](https://github.com/arcorbis/action-runner-scaler/issues/83)
+* **logging:** report errors with their chain and code location ([#92](https://github.com/arcorbis/action-runner-scaler/issues/92)) ([75886cb](https://github.com/arcorbis/action-runner-scaler/commit/75886cb6997a72c8eb3ed0d4e386db695643c531)), closes [#84](https://github.com/arcorbis/action-runner-scaler/issues/84)
+* **logging:** write log lines in the OpenTelemetry data model ([#90](https://github.com/arcorbis/action-runner-scaler/issues/90)) ([224f54a](https://github.com/arcorbis/action-runner-scaler/commit/224f54ad9aa142265451ce8a727874ea9511a982)), closes [#82](https://github.com/arcorbis/action-runner-scaler/issues/82)
+* **runner:** give each class its system label and add the macos class ([#94](https://github.com/arcorbis/action-runner-scaler/issues/94)) ([8ee8278](https://github.com/arcorbis/action-runner-scaler/commit/8ee82787ac64a610bcb69ef9899a58c6e0e30bb2)), closes [#61](https://github.com/arcorbis/action-runner-scaler/issues/61)
+* **runner:** label each runner with self-hosted, its system, architecture and size ([#112](https://github.com/arcorbis/action-runner-scaler/issues/112)) ([49f47da](https://github.com/arcorbis/action-runner-scaler/commit/49f47daffd3f348c43d3236d26e54bf4dceb01e1)), closes [#111](https://github.com/arcorbis/action-runner-scaler/issues/111)
+* **tart:** run one runner in a disposable macOS VM ([#95](https://github.com/arcorbis/action-runner-scaler/issues/95)) ([9b086f0](https://github.com/arcorbis/action-runner-scaler/commit/9b086f0be10da97a0f595a19565162199252f984)), closes [#62](https://github.com/arcorbis/action-runner-scaler/issues/62)
+
+
+### Bug Fixes
+
+* **scaler:** remove the runner of a container that exits before its job ([#99](https://github.com/arcorbis/action-runner-scaler/issues/99)) ([ef8d1e7](https://github.com/arcorbis/action-runner-scaler/commit/ef8d1e712cbe0c4f052316d30e78f2fa6ec32a16))
+* **scaler:** stop pinning runners to their own CPUs ([#81](https://github.com/arcorbis/action-runner-scaler/issues/81)) ([ed8a37f](https://github.com/arcorbis/action-runner-scaler/commit/ed8a37f5d9f35ec1dd130a5687a22bd88518634b))
+
 ## [1.2.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.1.0...v1.2.0) (2026-12-10)
 
 
