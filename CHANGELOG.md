@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.3.0...v1.4.0) (2026-12-12)
+
+
+### Features
+
+* **scaler:** log jobs and summaries, and recreate a scale set whose labels github kept ([#117](https://github.com/arcorbis/action-runner-scaler/issues/117)) ([981323c](https://github.com/arcorbis/action-runner-scaler/commit/981323c035f86e5653e54227f5b8c2dcf9419951))
+
 ## [1.3.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.2.0...v1.3.0) (2026-12-12)
 
 
