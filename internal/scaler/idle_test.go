@@ -15,7 +15,9 @@ import (
 // started returns a message that reports the start of a job on each named runner.
 func started(assigned int, names ...string) scaler.Message {
 	m := message(assigned)
-	m.Started = names
+	for _, name := range names {
+		m.JobsStarted = append(m.JobsStarted, scaler.Job{Runner: name})
+	}
 	return m
 }
 

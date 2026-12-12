@@ -431,7 +431,7 @@ func TestAMessageWithoutStatisticsKeepsTheDesiredCount(t *testing.T) {
 
 		for _, m := range []scaler.Message{
 			{},
-			{Started: []string{"mac-mini-small-00000000"}},
+			{JobsStarted: []scaler.Job{{Runner: "mac-mini-small-00000000"}}},
 		} {
 			if err := r.scaler.Scale(context.Background(), m); err != nil {
 				t.Fatal(err)
@@ -571,7 +571,7 @@ func TestTheExitOfARunnerThatTookAJobIsLoggedBusy(t *testing.T) {
 		}
 		synctest.Wait()
 		name := r.runtime.Requests()[0].Name
-		if err := r.scaler.Scale(context.Background(), scaler.Message{Started: []string{name}}); err != nil {
+		if err := r.scaler.Scale(context.Background(), scaler.Message{JobsStarted: []scaler.Job{{Runner: name}}}); err != nil {
 			t.Fatal(err)
 		}
 		r.runtime.Exit(0)
