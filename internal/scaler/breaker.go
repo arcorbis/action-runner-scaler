@@ -3,9 +3,10 @@ package scaler
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 )
 
 const (
@@ -68,27 +69,18 @@ func (s *Scaler) earlyExit(ctx context.Context, name string) {
 	if !paused {
 		return
 	}
-	s.logger.Error("class paused after repeated early exits",
-		slog.String("name", name),
-		slog.String("class", string(s.config.Class.Name)),
-		slog.Int("count", count),
-		slog.Duration("pause", pause))
+	s.logger.Error("class paused after repeated early exits", s.runnerAttributes(logging.EventRunnerClassPaused, name,
+		slog.Int(logging.AttributeEarlyExits, count),
+		logging.Seconds(logging.AttributePauseDuration, pause))...)
 	s.repair(context.WithoutCancel(ctx))
 }
 
-// repair checks and repairs the container storage, then pulls the image. A failure of one step does not stop the next.
+// repair repairs the runtime and pulls the image, within repairTimeout.
 func (s *Scaler) repair(ctx context.Context) {
 	if s.config.Repairer == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, repairTimeout)
 	defer cancel()
-	for _, step := range [][]string{{"system", "check", "--repair"}, {"pull", s.config.Image}} {
-		command := "podman " + strings.Join(step, " ")
-		if _, err := s.config.Repairer.Output(ctx, step...); err != nil {
-			s.logger.Warn("repair step failed", slog.String("command", command), slog.Any("error", err))
-			continue
-		}
-		s.logger.Info("repair step done", slog.String("command", command))
-	}
+	s.config.Repairer.Repair(ctx, s.config.Class.Name, s.config.Image)
 }

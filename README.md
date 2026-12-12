@@ -4,6 +4,10 @@ A Go program that listens to GitHub for waiting jobs and starts one ephemeral ru
 
 Podman starts `/home/runner/bin/Runner.Listener run`. The runner reads its JIT configuration from `ACTIONS_RUNNER_INPUT_JITCONFIG`. The container root is writable so the runner can write its JIT files into `/home/runner`.
 
+A host whose configuration has a `macos` object also serves the scale set `<host>-macos`. Each of its runners runs in a VM that tart clones from `macos.image`, boots and deletes once the runner exits. The runner starts over SSH and reads its JIT configuration from standard input. tart and ssh run with `HOME` alone in their environment, since tart keeps its VMs under the home directory. A VM does not keep the Podman machine up, and a pause of the `macos` class repairs nothing.
+
+[Architecture](docs/architecture.md): the runtime, the life of a job and the packages.
+
 ## Install
 
 Each release carries binaries for `darwin/arm64`, `linux/arm64`, and `linux/amd64`. It also carries a `SHA256SUMS` file and a build provenance attestation for the binaries.
@@ -67,7 +71,9 @@ A failed check installs nothing. The command writes the new binary next to the o
 
 A host without network access to the GitHub API installs the release binary over the old one by hand and runs the restart command above.
 
-A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `class paused after repeated early exits` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs a failure of either without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
+A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `runner.class.paused` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs each step as `repair.step.done` or `repair.step.failed` without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
+
+A runner that exits before it takes a job, an early exit or an idle stop, stays registered on GitHub, offline. The scaler finds it by name in its scale set, removes it and logs `runner.removed`; a failed removal logs `runner.remove.failed` and the class keeps serving. An adopted runner, and a runner that exits after the scaler was cancelled, is left to GitHub, which removes an ephemeral runner that stays offline for more than a day.
 
 Ansible provisions the service user, configuration directories and bootstrap token file. The service reads the token from `bootstrap_token_path` in the configuration.
 
@@ -95,7 +101,16 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
     "machine": "example-machine",
     "machine_idle_delay": "10m"
   },
-  "runner_idle_delay": "30s"
+  "runner_idle_delay": "30s",
+  "macos": {
+    "max_runners": 2,
+    "tart_path": "/opt/example/bin/tart",
+    "ssh_path": "/usr/bin/ssh",
+    "ssh_key_path": "/etc/example/runner-key",
+    "image": "example-runner-macos",
+    "guest_user": "runner",
+    "boot_timeout": "3m"
+  }
 }
 ```
 
@@ -105,10 +120,16 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `host` | lowercase letters, digits and inner dashes; short enough for a runner name |
 | `architecture` | `ARM64` or `X64` |
 | `image` | `<registry>/<path>:<tag>@sha256:<64 lowercase hex>`, a tag other than `latest`; the digest comes from the release notes of `action-runners` |
-| `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1 |
+| `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1; `macos` is refused here |
 | `bitwarden.secret_id` | a UUID |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required |
+| `macos` | optional; when set, the host also serves the `macos` class and every field below is required |
+| `macos.max_runners` | 1 or 2, the number of macOS VMs that Apple's licence allows at once on one Mac |
+| `macos.image` | the name of a local tart VM, cloned for each runner: letters, digits, `.`, `_` and `-` |
+| `macos.guest_user` | the macOS short user name that SSH logs in as |
+| `macos.ssh_key_path` | the private key that SSH presents to the VM |
+| `macos.boot_timeout` | whole seconds from `30s` to `10m`, the wait for the address of a booting VM |
 
 Each runner container has these limits. The work directory and `/tmp` live on the container disk and go away with the container. `/dev/shm` counts against the memory limit.
 
@@ -118,4 +139,50 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 | `medium` | 3 | 5120 MiB | 1024 MiB |
 | `large` | 4 | 8192 MiB | 2048 MiB |
 
-Each runner is pinned to its own CPUs with `--cpuset-cpus`, so `nproc` and `os.cpu_count()` report the class size. One CPU, the highest-numbered, stays free for the podman machine. The configured classes must fit the other CPUs: the sum of each maximum times the CPUs of its class must not exceed the CPU count of the machine minus one. A configuration that does not fit fails at start.
+Every runner has four labels: `self-hosted`, its system, its architecture and its size. A runner of a size class has `self-hosted`, `Linux`, the architecture and `<class>`. A runner of the `macos` class runs in a macOS VM and has `self-hosted`, `macOS`, the architecture and `medium`. A job asks for `self-hosted`, the size and the system it needs, for example `runs-on: [self-hosted, Linux, small]`; GitHub compares labels without regard to case.
+
+## Logs
+
+The `run` command writes one JSON object per line to standard error, in the OpenTelemetry log data model of the [`logging` skill](https://github.com/arcorbis/claude-plugins/blob/develop/plugins/arcorbis-observability/skills/logging/SKILL.md) of `arcorbis-observability`:
+
+- `timestamp`: RFC 3339 in UTC with nanoseconds.
+- `severity_text` and `severity_number`: `DEBUG` 5, `INFO` 9, `WARN` 13, `ERROR` 17, `FATAL` 21. Lines below `INFO` are not written.
+- `body`: a fixed sentence.
+- `event_name`: the dotted name of the event, when the line has one. Every line of the `actions/scaleset` listener has `listener.message`, and its attributes start with `listener.`.
+- `resource`: `service.name` `action-runner-scaler`, `service.version`, `service.instance.id` drawn at start, `deployment.environment.name` `ci`, and `process.pid`. `OTEL_RESOURCE_ATTRIBUTES` (comma-separated `key=value` pairs, percent-encoded) overrides or adds keys, and `OTEL_SERVICE_NAME` overrides `service.name`. A malformed `OTEL_RESOURCE_ATTRIBUTES` stops `run` before any call to GitHub.
+- `attributes`: the variable data, a group as a dotted prefix. A line at `WARN` and above also carries `code.function.name`, `code.file.path` (relative to the repository root, or `module@version/...` for a library) and `code.line.number`.
+
+A failure carries `error.type` and `exception.type`, the dynamic Go type of the error (`*fmt.wrapError`), and `exception.stacktrace`, one line per type of its `Unwrap` chain, outermost first, each member of an `errors.Join` with its own indented chain. An error message is written, in `exception.message` and on its line of the chain, only for a type that implements `logging.SafeError`; no type does today. A trace above 256 KiB keeps its first and last lines and replaces the lines between with `[… N frames omitted …]`. A panic writes the stack of its goroutine, with the argument words of each function line removed. The other commands write their error as one line of plain text.
+
+A field without a value is left out. A runner is named by `runner.id`, the random suffix of its name, and `runner.class`: the full runner name and the `host` label appear in no line. Durations are seconds, as numbers.
+
+```json
+{"timestamp":"2026-12-10T08:14:03.123456789Z","severity_text":"ERROR","body":"repair step failed","severity_number":17,"event_name":"repair.step.failed","resource":{"service.name":"action-runner-scaler","service.version":"v1.1.0","service.instance.id":"6f1c2a9e0b7d4c3a8e5f1d2c3b4a5968","deployment.environment.name":"ci","process.pid":4242},"attributes":{"runner.class":"small","runner.repair.step":"system_check","error.type":"*fmt.wrapError","exception.type":"*fmt.wrapError","exception.stacktrace":"*fmt.wrapError\n*exec.ExitError","code.function.name":"github.com/arcorbis/action-runner-scaler/internal/podman.(*Runtime).Repair","code.file.path":"internal/podman/repair.go","code.line.number":26}}
+```
+
+| Event | Level | Attributes |
+|---|---|---|
+| `scaler.started` | INFO | `runner.class.count` |
+| `scaler.stopped` | INFO | none; written when a cancel stopped every class |
+| `scaler.failed` | FATAL | `error.type`, `exception.*`; written when `run` returns an error, before the exit with code 1 |
+| `scaler.panicked` | FATAL | `exception.type`, `exception.stacktrace`; written on a panic in a goroutine of the scaler, before the exit with code 2 |
+| `scaleset.serving` | INFO | `runner.class`, `runner.scale_set.id`, `runner.scale_set.max_runners` |
+| `session.close.failed` | ERROR | `runner.class`, `error.type`, `exception.*` |
+| `listener.message` | as the library writes it | the library's attributes, under `listener.` |
+| `runner.started` | INFO | `runner.id`, `runner.class` |
+| `runner.adopted` | INFO | `runner.id`, `runner.class` |
+| `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` |
+| `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session in the macOS VM |
+| `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
+| `runner.exited` | INFO | `runner.id`, `runner.class`, `runner.duration`, `runner.busy` |
+| `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `surplus`), `runner.idle.duration` (idle only) |
+| `runner.removed` | INFO | `runner.id`, `runner.class`; written when GitHub removed the registration of a runner that exited before it took a job |
+| `runner.remove.failed` | ERROR | `runner.id`, `runner.class`, `error.type`, `exception.*` |
+| `runner.class.paused` | ERROR | `runner.id`, `runner.class`, `runner.early_exits`, `runner.pause.duration` |
+| `repair.step.done` | INFO | `runner.class`, `runner.repair.step` (`system_check`, `pull`) |
+| `repair.step.failed` | ERROR | `runner.class`, `runner.repair.step`, `error.type`, `exception.*` |
+| `machine.started` | INFO | `runner.machine.name` |
+| `machine.kept` | INFO | `runner.machine.name` |
+| `machine.stopped` | INFO | `runner.machine.name` |
+| `machine.list.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
+| `machine.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |

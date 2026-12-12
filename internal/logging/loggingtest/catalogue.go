@@ -1,0 +1,133 @@
+package loggingtest
+
+import (
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"unicode"
+
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
+)
+
+// Want is the levels and attributes of an event of the catalogue.
+type Want struct {
+	Levels []slog.Level
+	// Attributes are present on every record of the event.
+	Attributes map[string]slog.Kind
+	// Optional are present on some records of the event.
+	Optional map[string]slog.Kind
+	// Prefix, when set, marks an event a library writes: any attribute under it is allowed, and the body is the library's.
+	Prefix string
+}
+
+// withError returns the attributes and the attributes of an error: error.type, exception.type and exception.stacktrace.
+func withError(attributes map[string]slog.Kind) map[string]slog.Kind {
+	merged := map[string]slog.Kind{"error.type": slog.KindString, "exception.type": slog.KindString, "exception.stacktrace": slog.KindString}
+	maps.Copy(merged, attributes)
+	return merged
+}
+
+// errorOptional holds the attribute that an error of a safe type adds.
+var errorOptional = map[string]slog.Kind{"exception.message": slog.KindString}
+
+// Catalogue is the event catalogue of arcorbis/homelab-infra#65.
+var Catalogue = map[string]Want{
+	"listener.message":        {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn, slog.LevelError}, Prefix: "listener."},
+	"scaler.started":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class.count": slog.KindInt64}},
+	"scaler.stopped":          {Levels: []slog.Level{slog.LevelInfo}},
+	"scaler.failed":           {Levels: []slog.Level{logging.LevelFatal}, Attributes: withError(nil), Optional: errorOptional},
+	"scaler.panicked":         {Levels: []slog.Level{logging.LevelFatal}, Attributes: map[string]slog.Kind{"exception.type": slog.KindString, "exception.stacktrace": slog.KindString}},
+	"scaleset.serving":        {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.scale_set.id": slog.KindInt64, "runner.scale_set.max_runners": slog.KindInt64}},
+	"session.close.failed":    {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.class": slog.KindString}), Optional: errorOptional},
+	"runner.started":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
+	"runner.adopted":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
+	"runner.container.exited": {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "process.exit.code": slog.KindInt64}},
+	"runner.vm.exited":        {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "process.exit.code": slog.KindInt64}},
+	"runner.vm.remove.failed": {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.id": slog.KindString}), Optional: errorOptional},
+	"runner.exited":           {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString, "runner.duration": slog.KindFloat64, "runner.busy": slog.KindBool}},
+	"runner.stopped": {
+		Levels:     []slog.Level{slog.LevelInfo},
+		Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString, "runner.stop.reason": slog.KindString},
+		Optional:   map[string]slog.Kind{"runner.idle.duration": slog.KindFloat64},
+	},
+	"runner.removed":       {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
+	"runner.remove.failed": {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}), Optional: errorOptional},
+	"runner.class.paused":  {Levels: []slog.Level{slog.LevelError}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString, "runner.early_exits": slog.KindInt64, "runner.pause.duration": slog.KindFloat64}},
+	"repair.step.done":     {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.repair.step": slog.KindString}},
+	"repair.step.failed":   {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.class": slog.KindString, "runner.repair.step": slog.KindString}), Optional: errorOptional},
+	"machine.started":      {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString}},
+	"machine.kept":         {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString}},
+	"machine.stopped":      {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString}},
+	"machine.list.failed":  {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
+	"machine.stop.failed":  {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
+}
+
+// Check reports on t each way the record departs from its event in the catalogue: an unknown event, a level
+// not listed, an attribute missing, extra or of another kind, a body of the scaler that holds a digit or one of the
+// record's own string values, and any of hidden in the body, in a string value or in the resource.
+func (k Record) Check(t testing.TB, hidden ...string) {
+	t.Helper()
+	want, ok := Catalogue[k.Event]
+	if !ok {
+		t.Errorf("event %q of %q is not in the catalogue", k.Event, k.Body)
+		return
+	}
+	if !slices.Contains(want.Levels, k.Level) {
+		t.Errorf("%s: level %s, want one of %v", k.Event, k.Level, want.Levels)
+	}
+	for key, kind := range want.Attributes {
+		if value, ok := k.Attributes[key]; !ok {
+			t.Errorf("%s: attribute %s is missing", k.Event, key)
+		} else if value.Kind() != kind {
+			t.Errorf("%s: attribute %s is a %s, want a %s", k.Event, key, value.Kind(), kind)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(k.Attributes)) {
+		value := k.Attributes[key]
+		_, required := want.Attributes[key]
+		optional, isOptional := want.Optional[key]
+		switch {
+		case isOptional && value.Kind() != optional:
+			t.Errorf("%s: attribute %s is a %s, want a %s", k.Event, key, value.Kind(), optional)
+		case !required && !isOptional && (want.Prefix == "" || !strings.HasPrefix(key, want.Prefix)):
+			t.Errorf("%s: attribute %s is not in the catalogue", k.Event, key)
+		}
+		if want.Prefix == "" && value.Kind() == slog.KindString && value.String() != "" && strings.Contains(k.Body, value.String()) {
+			t.Errorf("%s: the body %q holds the value of %s", k.Event, k.Body, key)
+		}
+		for _, text := range hidden {
+			if strings.Contains(value.String(), text) {
+				t.Errorf("%s: attribute %s holds %q", k.Event, key, text)
+			}
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(k.Resource)) {
+		for _, text := range hidden {
+			if strings.Contains(k.Resource[key].String(), text) {
+				t.Errorf("%s: resource %s holds %q", k.Event, key, text)
+			}
+		}
+	}
+	if want.Prefix == "" && strings.ContainsFunc(k.Body, unicode.IsDigit) {
+		t.Errorf("%s: the body %q holds a number", k.Event, k.Body)
+	}
+	for _, text := range hidden {
+		if strings.Contains(k.Body, text) {
+			t.Errorf("%s: the body %q holds %q", k.Event, k.Body, text)
+		}
+	}
+}
+
+// CheckAll checks every record of the recorder, and fails when it holds none.
+func (r *Recorder) CheckAll(t testing.TB, hidden ...string) {
+	t.Helper()
+	records := r.Records()
+	if len(records) == 0 {
+		t.Error("no record: the check proves nothing")
+	}
+	for _, record := range records {
+		record.Check(t, hidden...)
+	}
+}

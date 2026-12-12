@@ -1,0 +1,167 @@
+package podman
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
+)
+
+const (
+	executableBits = os.FileMode(0o111)
+	// stderrBytes bounds the part of a podman error output that an error carries.
+	stderrBytes = 512
+)
+
+// Runtime runs the runner containers with the podman command.
+// Every child process receives the base environment and nothing of the scaler's own.
+type Runtime struct {
+	// Logger receives one record per container exit and per repair step. Nil discards them.
+	Logger *slog.Logger
+
+	path        string
+	environment []string
+}
+
+// New returns a runtime for the podman binary at path, an absolute path to an executable file.
+// The environment is the base of every child process, for example PATH, HOME, XDG_RUNTIME_DIR and CONTAINER_HOST.
+func New(path string, environment []string) (*Runtime, error) {
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("podman path %q is not absolute", path)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("podman path %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("podman path %q is not a regular file", path)
+	}
+	if info.Mode().Perm()&executableBits == 0 {
+		return nil, fmt.Errorf("podman path %q is not executable", path)
+	}
+	return &Runtime{path: path, environment: slices.Clone(environment)}, nil
+}
+
+// Run builds the invocation of the request and starts `podman` with its arguments, in the base environment plus the environment of the invocation.
+// It returns once the process started. The process is not bound to ctx: a shutdown never kills a runner in its job.
+// Its output is discarded. exited is closed after the process ended and its exit code was logged.
+func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{}, error) {
+	invocation, err := BuildInvocation(request)
+	if err != nil {
+		return nil, fmt.Errorf("build the container invocation: %w", err)
+	}
+	name := request.Name
+	command := exec.Command(r.path, invocation.Arguments...)
+	command.Env = r.childEnvironment(invocation.Environment)
+	if err := command.Start(); err != nil {
+		return nil, fmt.Errorf("start podman for runner %s: %w", name, err)
+	}
+	exited := make(chan struct{})
+	go func() {
+		// A non-zero exit is an ExitError; the code is logged, so the error adds nothing.
+		_ = command.Wait()
+		// ExitCode is -1 for a process killed by a signal.
+		code := command.ProcessState.ExitCode()
+		level := slog.LevelInfo
+		if code != 0 {
+			level = slog.LevelWarn
+		}
+		r.logger().Log(context.Background(), level, "runner container exited",
+			logging.Event(logging.EventRunnerContainerExited),
+			slog.String(logging.AttributeRunnerID, runner.ID(name)),
+			slog.Int(logging.AttributeExitCode, code))
+		close(exited)
+	}()
+	return exited, nil
+}
+
+// Wait starts `podman wait` for the container of that name. The returned channel is closed when that process ends,
+// which is when the container is gone, or when ctx ends.
+func (r *Runtime) Wait(ctx context.Context, name string) (<-chan struct{}, error) {
+	command := exec.CommandContext(ctx, r.path, "wait", "--", name)
+	command.Env = r.childEnvironment(nil)
+	if err := command.Start(); err != nil {
+		return nil, fmt.Errorf("start the wait for container %s: %w", name, err)
+	}
+	gone := make(chan struct{})
+	go func() {
+		_ = command.Wait()
+		close(gone)
+	}()
+	return gone, nil
+}
+
+// Stop removes the container of that name, running or not. A missing container is no error.
+func (r *Runtime) Stop(ctx context.Context, name string) error {
+	if _, err := r.output(ctx, "rm", "--force", "--ignore", "--", name); err != nil {
+		return fmt.Errorf("stop container %s: %w", name, err)
+	}
+	return nil
+}
+
+// List returns the names of the containers of a size class, running or not.
+func (r *Runtime) List(ctx context.Context, class runner.ClassName) ([]string, error) {
+	filter := "label=" + ClassLabel + "=" + string(class)
+	output, err := r.output(ctx, "ps", "--all", "--filter", filter, "--format", "{{.Names}}")
+	if err != nil {
+		return nil, fmt.Errorf("list containers of class %s: %w", class, err)
+	}
+	var names []string
+	for _, line := range strings.Split(output, "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// Output runs podman with the arguments in the base environment, waits for it and returns its standard output.
+// A failure carries the start of the error output. It satisfies the Commands interface of the machine package.
+func (r *Runtime) Output(ctx context.Context, arguments ...string) (string, error) {
+	return r.output(ctx, arguments...)
+}
+
+// output runs podman in the base environment, waits for it and returns its standard output.
+func (r *Runtime) output(ctx context.Context, arguments ...string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	command := exec.CommandContext(ctx, r.path, arguments...)
+	command.Env = r.childEnvironment(nil)
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		if detail := strings.TrimSpace(truncate(stderr.String())); detail != "" {
+			return "", fmt.Errorf("%w: %s", err, detail)
+		}
+		return "", err
+	}
+	return stdout.String(), nil
+}
+
+// childEnvironment returns a new, never nil, environment: a nil one would hand the scaler's own to the child.
+func (r *Runtime) childEnvironment(more []string) []string {
+	environment := make([]string, 0, len(r.environment)+len(more))
+	environment = append(environment, r.environment...)
+	return append(environment, more...)
+}
+
+func (r *Runtime) logger() *slog.Logger {
+	if r.Logger == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return r.Logger
+}
+
+func truncate(text string) string {
+	if len(text) > stderrBytes {
+		return text[:stderrBytes]
+	}
+	return text
+}

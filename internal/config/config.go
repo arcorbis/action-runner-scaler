@@ -13,21 +13,27 @@ import (
 	"strings"
 	"time"
 
-	"github.com/arcorbis/action-runner-scaler/internal/capacity"
-	"github.com/arcorbis/action-runner-scaler/internal/runnername"
-	"github.com/arcorbis/action-runner-scaler/internal/secrets"
-	"github.com/arcorbis/action-runner-scaler/internal/sizeclass"
+	"github.com/arcorbis/action-runner-scaler/internal/credentials"
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
 var (
 	organizationPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$`)
 	// imagePattern is `<registry>[:<port>]/<path>:<tag>@sha256:<64 lowercase hex>`.
 	imagePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?/[a-z0-9]+([._/-][a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}$`)
+	// vmImagePattern is the name of a local tart VM.
+	vmImagePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	// guestUserPattern is a macOS short user name.
+	guestUserPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 )
 
 const (
 	organizationHost = "github.com"
 	floatingTag      = "latest"
+	// maxMacOSRunners is the number of macOS VMs that Apple's licence allows at once on one Mac.
+	maxMacOSRunners = 2
+	minBootTimeout  = 30 * time.Second
+	maxBootTimeout  = 10 * time.Minute
 )
 
 // Config describes one host. It holds identifiers and paths, never a secret.
@@ -36,17 +42,34 @@ type Config struct {
 	OrganizationURL string
 	RunnerGroup     string
 	Host            string
-	Architecture    sizeclass.Architecture
+	Architecture    runner.Architecture
 	// Image is the runner image, pinned by tag and digest.
 	Image string
 	// Classes maps a size class to the maximum number of runners at once.
-	Classes            map[sizeclass.Name]int
+	Classes            map[runner.ClassName]int
 	GitHubApp          GitHubApp
 	Bitwarden          Bitwarden
 	BootstrapTokenPath string
 	Podman             Podman
 	// RunnerIdleDelay is how long a runner waits for a job before it exits.
 	RunnerIdleDelay time.Duration
+	// MacOS is the macOS VM backend. Nil when the host has none.
+	MacOS *MacOS
+}
+
+// MacOS describes the backend that runs each runner of the macos class in a disposable tart VM.
+type MacOS struct {
+	// MaxRunners is the number of VMs at once, 1 or 2.
+	MaxRunners int
+	TartPath   string
+	SSHPath    string
+	SSHKeyPath string
+	// Image is the local tart VM that each runner VM is cloned from.
+	Image string
+	// GuestUser is the macOS user that SSH logs in as.
+	GuestUser string
+	// BootTimeout bounds the wait for the address of a booting VM, a whole number of seconds.
+	BootTimeout time.Duration
 }
 
 // GitHubApp identifies the GitHub App the scaler authenticates as.
@@ -85,6 +108,7 @@ type file struct {
 	BootstrapTokenPath *string        `json:"bootstrap_token_path"`
 	Podman             *filePodman    `json:"podman"`
 	RunnerIdleDelay    *string        `json:"runner_idle_delay"`
+	MacOS              *fileMacOS     `json:"macos"`
 }
 
 type fileGitHubApp struct {
@@ -102,6 +126,16 @@ type filePodman struct {
 	Environment      []string `json:"environment"`
 	Machine          *string  `json:"machine"`
 	MachineIdleDelay *string  `json:"machine_idle_delay"`
+}
+
+type fileMacOS struct {
+	MaxRunners  *int    `json:"max_runners"`
+	TartPath    *string `json:"tart_path"`
+	SSHPath     *string `json:"ssh_path"`
+	SSHKeyPath  *string `json:"ssh_key_path"`
+	Image       *string `json:"image"`
+	GuestUser   *string `json:"guest_user"`
+	BootTimeout *string `json:"boot_timeout"`
 }
 
 // Load reads and validates the JSON configuration file at path. An unknown field is an error.
@@ -173,7 +207,51 @@ func (f file) validate() (Config, error) {
 	if config.RunnerIdleDelay, err = requiredDuration("runner_idle_delay", f.RunnerIdleDelay); err != nil {
 		return Config{}, err
 	}
+	if config.MacOS, err = f.MacOS.validate(); err != nil {
+		return Config{}, err
+	}
 	return config, nil
+}
+
+// validate returns nil for an absent macos object.
+func (m *fileMacOS) validate() (*MacOS, error) {
+	if m == nil {
+		return nil, nil
+	}
+	if m.MaxRunners == nil {
+		return nil, errors.New("macos.max_runners is missing")
+	}
+	if *m.MaxRunners < 1 || *m.MaxRunners > maxMacOSRunners {
+		return nil, fmt.Errorf("macos.max_runners is %d, want 1 to %d", *m.MaxRunners, maxMacOSRunners)
+	}
+	result := MacOS{MaxRunners: *m.MaxRunners}
+	var err error
+	for _, path := range []struct {
+		field  string
+		value  *string
+		target *string
+	}{
+		{"macos.tart_path", m.TartPath, &result.TartPath},
+		{"macos.ssh_path", m.SSHPath, &result.SSHPath},
+		{"macos.ssh_key_path", m.SSHKeyPath, &result.SSHKeyPath},
+	} {
+		if *path.target, err = requiredPath(path.field, path.value); err != nil {
+			return nil, err
+		}
+	}
+	if result.Image, err = matching("macos.image", m.Image, vmImagePattern); err != nil {
+		return nil, err
+	}
+	if result.GuestUser, err = matching("macos.guest_user", m.GuestUser, guestUserPattern); err != nil {
+		return nil, err
+	}
+	if result.BootTimeout, err = requiredDuration("macos.boot_timeout", m.BootTimeout); err != nil {
+		return nil, err
+	}
+	if result.BootTimeout < minBootTimeout || result.BootTimeout > maxBootTimeout || result.BootTimeout%time.Second != 0 {
+		return nil, fmt.Errorf("macos.boot_timeout is %s, want whole seconds from %s to %s", result.BootTimeout, minBootTimeout, maxBootTimeout)
+	}
+	return &result, nil
 }
 
 func (g *fileGitHubApp) validate() (GitHubApp, error) {
@@ -201,7 +279,7 @@ func (b *fileBitwarden) validate() (Bitwarden, error) {
 	if err != nil {
 		return Bitwarden{}, err
 	}
-	if err := secrets.ValidateID(secretID); err != nil {
+	if err := credentials.ValidateSecretID(secretID); err != nil {
 		return Bitwarden{}, fmt.Errorf("bitwarden.secret_id: %w", err)
 	}
 	bwsPath, err := requiredPath("bitwarden.bws_path", b.BwsPath)
@@ -248,6 +326,17 @@ func required(field string, value *string) (string, error) {
 	return *value, nil
 }
 
+func matching(field string, value *string, pattern *regexp.Regexp) (string, error) {
+	text, err := required(field, value)
+	if err != nil {
+		return "", err
+	}
+	if !pattern.MatchString(text) {
+		return "", fmt.Errorf("%s %q does not match %s", field, text, pattern)
+	}
+	return text, nil
+}
+
 func requiredPath(field string, value *string) (string, error) {
 	path, err := required(field, value)
 	if err != nil {
@@ -288,12 +377,12 @@ func checkOrganizationURL(value string) error {
 	return nil
 }
 
-func checkArchitecture(value string) (sizeclass.Architecture, error) {
-	switch architecture := sizeclass.Architecture(value); architecture {
-	case sizeclass.ARM64, sizeclass.X64:
+func checkArchitecture(value string) (runner.Architecture, error) {
+	switch architecture := runner.Architecture(value); architecture {
+	case runner.ARM64, runner.X64:
 		return architecture, nil
 	}
-	return "", fmt.Errorf("architecture %q is neither %s nor %s", value, sizeclass.ARM64, sizeclass.X64)
+	return "", fmt.Errorf("architecture %q is neither %s nor %s", value, runner.ARM64, runner.X64)
 }
 
 func checkImage(value string) error {
@@ -307,18 +396,22 @@ func checkImage(value string) error {
 	return nil
 }
 
-// checkClasses validates the classes with the capacity pool, and the host with the runner name of each class.
-func checkClasses(maxima map[string]int, host string) (map[sizeclass.Name]int, error) {
-	limits := make(map[sizeclass.Name]int, len(maxima))
+// checkClasses validates the classes with the capacity pool, refuses a class that runs in no container, and
+// validates the host with the runner name of each class.
+func checkClasses(maxima map[string]int, host string) (map[runner.ClassName]int, error) {
+	limits := make(map[runner.ClassName]int, len(maxima))
 	for class, maximum := range maxima {
-		limits[sizeclass.Name(class)] = maximum
+		if found, err := runner.LookupClass(class); err == nil && found.Backend != runner.BackendPodman {
+			return nil, fmt.Errorf("classes: class %q runs on the %s backend, not in a container", class, found.Backend)
+		}
+		limits[runner.ClassName(class)] = maximum
 	}
-	if err := capacity.ValidateLimits(limits); err != nil {
+	if _, err := runner.NewPool(limits); err != nil {
 		return nil, fmt.Errorf("classes: %w", err)
 	}
 	for class := range limits {
 		// A zero reader gives a name of the final length; the suffix itself is not used.
-		if _, err := runnername.New(host, class, bytes.NewReader(make([]byte, 16))); err != nil {
+		if _, err := runner.NewName(host, class, bytes.NewReader(make([]byte, 16))); err != nil {
 			return nil, fmt.Errorf("host: %w", err)
 		}
 	}
