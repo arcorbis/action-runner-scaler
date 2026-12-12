@@ -39,9 +39,9 @@ func TestEnsureCreatesAbsentScaleSets(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []scaleset.RunnerScaleSet{
-		{Name: "host1-small", RunnerGroupID: 7, Labels: labels("small", "linux", "ARM64"), RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}},
-		{Name: "host1-medium", RunnerGroupID: 7, Labels: labels("medium", "linux", "ARM64"), RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}},
-		{Name: "host1-large", RunnerGroupID: 7, Labels: labels("large", "linux", "ARM64"), RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}},
+		{Name: "host1-small", RunnerGroupID: 7, Labels: labels("self-hosted", "Linux", "ARM64", "small"), RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}},
+		{Name: "host1-medium", RunnerGroupID: 7, Labels: labels("self-hosted", "Linux", "ARM64", "medium"), RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}},
+		{Name: "host1-large", RunnerGroupID: 7, Labels: labels("self-hosted", "Linux", "ARM64", "large"), RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}},
 	}
 	if !reflect.DeepEqual(fake.creates, want) {
 		t.Fatalf("creates = %+v, want %+v", fake.creates, want)
@@ -64,9 +64,9 @@ func TestEnsureReusesAScaleSetWithTheSameLabelsInAnyOrder(t *testing.T) {
 	fake := &fakeClient{
 		groups: map[string]int{"homelab": 7},
 		existing: map[string]*scaleset.RunnerScaleSet{
-			"host1-small":  {ID: 11, Name: "host1-small", Labels: typed("ARM64", "small", "linux", "small")},
-			"host1-medium": {ID: 12, Name: "host1-medium", Labels: typed("medium", "linux", "ARM64")},
-			"host1-large":  {ID: 13, Name: "host1-large", Labels: typed("linux", "large", "ARM64")},
+			"host1-small":  {ID: 11, Name: "host1-small", Labels: typed("ARM64", "small", "Linux", "self-hosted", "small")},
+			"host1-medium": {ID: 12, Name: "host1-medium", Labels: typed("medium", "Linux", "ARM64", "self-hosted")},
+			"host1-large":  {ID: 13, Name: "host1-large", Labels: typed("self-hosted", "Linux", "large", "ARM64")},
 		},
 	}
 	ids, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes())
@@ -87,10 +87,11 @@ func TestEnsureUpdatesAScaleSetWithOtherLabels(t *testing.T) {
 		name     string
 		existing []scaleset.Label
 	}{
-		{"another architecture", typed("small", "linux", "X64")},
-		{"a missing label", typed("small", "linux")},
-		{"an extra label", typed("small", "linux", "ARM64", "gpu")},
-		{"another class", typed("medium", "linux", "ARM64")},
+		{"another architecture", typed("self-hosted", "Linux", "X64", "small")},
+		{"a missing label", typed("self-hosted", "Linux", "small")},
+		{"an extra label", typed("self-hosted", "Linux", "ARM64", "small", "gpu")},
+		{"another class", typed("self-hosted", "Linux", "ARM64", "medium")},
+		{"the labels of v1.2.0", typed("small", "linux", "ARM64")},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -109,7 +110,7 @@ func TestEnsureUpdatesAScaleSetWithOtherLabels(t *testing.T) {
 			if len(fake.creates) != 0 {
 				t.Fatalf("creates = %+v, want none", fake.creates)
 			}
-			want := []updateCall{{11, scaleset.RunnerScaleSet{Name: "host1-small", RunnerGroupID: 7, Labels: labels("small", "linux", "ARM64"), RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}}}}
+			want := []updateCall{{11, scaleset.RunnerScaleSet{Name: "host1-small", RunnerGroupID: 7, Labels: labels("self-hosted", "Linux", "ARM64", "small"), RunnerSetting: scaleset.RunnerSetting{DisableUpdate: true}}}}
 			if !reflect.DeepEqual(fake.updates, want) {
 				t.Fatalf("updates = %+v, want %+v", fake.updates, want)
 			}

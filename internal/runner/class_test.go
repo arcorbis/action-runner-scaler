@@ -88,7 +88,7 @@ func TestTheMacOSClassRunsInAVMWithoutContainerResources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupClass(%q): %v", "macos", err)
 	}
-	if want := (runner.Class{Name: "macos", Backend: runner.BackendMacOS}); class != want || runner.MacOS() != want {
+	if want := (runner.Class{Name: "macos", Backend: runner.BackendMacOS, Size: "medium"}); class != want || runner.MacOS() != want {
 		t.Fatalf("LookupClass(%q) = %+v and MacOS() = %+v, want %+v", "macos", class, runner.MacOS(), want)
 	}
 }
@@ -100,15 +100,16 @@ func TestAllReturnsACopy(t *testing.T) {
 	}
 }
 
-func TestLabelsPutTheClassFirstThenTheSystem(t *testing.T) {
+func TestLabelsNameSelfHostedTheSystemTheArchitectureAndTheSize(t *testing.T) {
 	cases := []struct {
 		class string
 		arch  runner.Architecture
 		want  []string
 	}{
-		{"small", runner.ARM64, []string{"small", "linux", "ARM64"}},
-		{"large", runner.X64, []string{"large", "linux", "X64"}},
-		{"macos", runner.ARM64, []string{"macos", "macOS", "ARM64"}},
+		{"small", runner.ARM64, []string{"self-hosted", "Linux", "ARM64", "small"}},
+		{"medium", runner.ARM64, []string{"self-hosted", "Linux", "ARM64", "medium"}},
+		{"large", runner.X64, []string{"self-hosted", "Linux", "X64", "large"}},
+		{"macos", runner.ARM64, []string{"self-hosted", "macOS", "ARM64", "medium"}},
 	}
 	for _, c := range cases {
 		class, err := runner.LookupClass(c.class)

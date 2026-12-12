@@ -139,7 +139,7 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 | `medium` | 3 | 5120 MiB | 1024 MiB |
 | `large` | 4 | 8192 MiB | 2048 MiB |
 
-A runner of a size class has the labels `<class>`, `linux` and the architecture. A runner of the `macos` class runs in a macOS VM and has the labels `macos`, `macOS` and the architecture.
+Every runner has four labels: `self-hosted`, its system, its architecture and its size. A runner of a size class has `self-hosted`, `Linux`, the architecture and `<class>`. A runner of the `macos` class runs in a macOS VM and has `self-hosted`, `macOS`, the architecture and `medium`. A job asks for `self-hosted`, the size and the system it needs, for example `runs-on: [self-hosted, Linux, small]`; GitHub compares labels without regard to case.
 
 ## Logs
 
