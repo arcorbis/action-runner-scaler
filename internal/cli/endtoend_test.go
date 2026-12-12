@@ -87,7 +87,7 @@ func (s *scriptedSession) GetMessage(ctx context.Context, lastMessageID, maxCapa
 			MessageID:  1,
 			Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1},
 			JobAvailableMessages: []*scaleset.JobAvailable{
-				{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: requestID}},
+				{JobMessageBase: jobOf(requestID)},
 			},
 		}, nil
 	case 1:
@@ -97,7 +97,7 @@ func (s *scriptedSession) GetMessage(ctx context.Context, lastMessageID, maxCapa
 				MessageID:  2,
 				Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1},
 				JobStartedMessages: []*scaleset.JobStarted{
-					{RunnerName: name, JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: requestID}},
+					{RunnerName: name, JobMessageBase: jobOf(requestID)},
 				},
 			}, nil
 		case <-ctx.Done():
@@ -110,7 +110,7 @@ func (s *scriptedSession) GetMessage(ctx context.Context, lastMessageID, maxCapa
 				MessageID:  3,
 				Statistics: &scaleset.RunnerScaleSetStatistic{},
 				JobCompletedMessages: []*scaleset.JobCompleted{
-					{Result: "succeeded", JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: requestID}},
+					{Result: "succeeded", JobMessageBase: jobOf(requestID)},
 				},
 			}, nil
 		case <-ctx.Done():
@@ -123,8 +123,8 @@ func (s *scriptedSession) GetMessage(ctx context.Context, lastMessageID, maxCapa
 				MessageID:  4,
 				Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 2},
 				JobAvailableMessages: []*scaleset.JobAvailable{
-					{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: requestID + 1}},
-					{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: requestID + 2}},
+					{JobMessageBase: jobOf(requestID + 1)},
+					{JobMessageBase: jobOf(requestID + 2)},
 				},
 			}, nil
 		case <-ctx.Done():
@@ -135,7 +135,7 @@ func (s *scriptedSession) GetMessage(ctx context.Context, lastMessageID, maxCapa
 		for range 2 {
 			select {
 			case name := <-s.started:
-				message.JobStartedMessages = append(message.JobStartedMessages, &scaleset.JobStarted{RunnerName: name})
+				message.JobStartedMessages = append(message.JobStartedMessages, &scaleset.JobStarted{RunnerName: name, JobMessageBase: jobOf(0)})
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -148,7 +148,7 @@ func (s *scriptedSession) GetMessage(ctx context.Context, lastMessageID, maxCapa
 				MessageID:  6,
 				Statistics: &scaleset.RunnerScaleSetStatistic{},
 				JobCompletedMessages: []*scaleset.JobCompleted{
-					{Result: "succeeded"}, {Result: "succeeded"},
+					{Result: "succeeded", JobMessageBase: jobOf(0)}, {Result: "succeeded", JobMessageBase: jobOf(0)},
 				},
 			}, nil
 		case <-ctx.Done():
@@ -200,9 +200,25 @@ func (c scriptedClient) MessageSessionClient(context.Context, int, string) (gith
 func recordingPodman(started chan<- string) *fakePodman {
 	return &fakePodman{
 		Runtime:  &runnertest.Runtime{OnRun: func(request runner.Request) { started <- request.Name }},
-		Commands: &podmantest.Commands{State: podmantest.Stopped},
+		Commands: &podmantest.Commands{State: podmantest.Stopped, Outputs: map[string]string{loadRead: "0.50 0.40 0.30 1/90 77\nMemAvailable:    2097152 kB\n"}},
 		Repairer: &scalertest.Repairer{},
 	}
+}
+
+// loadRead is the command that reads the load of the podman machine for a summary.
+const loadRead = "machine ssh " + machineName + " cat /proc/loadavg /proc/meminfo"
+
+// withoutLoadReads returns the podman commands without the load reads of the summaries and the inspect before each.
+func withoutLoadReads(commands []string) []string {
+	var kept []string
+	for _, command := range commands {
+		if command == loadRead {
+			kept = kept[:len(kept)-1]
+			continue
+		}
+		kept = append(kept, command)
+	}
+	return kept
 }
 
 // invocationOf returns the podman invocation that the real runtime runs for the request.
@@ -250,7 +266,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		if want := [][]int64{{requestID}}; !slices.EqualFunc(acquired, want, slices.Equal) {
 			t.Errorf("AcquireJobs received %v, want %v", acquired, want)
 		}
-		requests, stopped, commands := fake.Requests(), fake.Stopped(), fake.Calls()
+		requests, stopped, commands := fake.Requests(), fake.Stopped(), withoutLoadReads(fake.Calls())
 		if len(requests) != 1 {
 			t.Fatalf("%d containers started, want 1", len(requests))
 		}
@@ -286,7 +302,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		// The machine stays up while the container runs, however long.
 		time.Sleep(2 * machineDelay)
 		synctest.Wait()
-		stopped, commands = fake.Stopped(), fake.Calls()
+		stopped, commands = fake.Stopped(), withoutLoadReads(fake.Calls())
 		if len(stopped) != 0 || slices.Contains(commands, "machine stop "+machineName) {
 			t.Fatalf("the machine or the container stopped while the job runs: containers %q, commands %q", stopped, commands)
 		}
@@ -297,7 +313,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		close(session.completed)
 		synctest.Wait()
 		polls, acked, acquired = session.snapshot()
-		requests, stopped, commands = fake.Requests(), fake.Stopped(), fake.Calls()
+		requests, stopped, commands = fake.Requests(), fake.Stopped(), withoutLoadReads(fake.Calls())
 		if len(requests) != 1 {
 			t.Errorf("%d containers started after the job, want 1", len(requests))
 		}
@@ -321,7 +337,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		close(session.again)
 		synctest.Wait()
 		_, acked, acquired = session.snapshot()
-		requests, stopped, commands = fake.Requests(), fake.Stopped(), fake.Calls()
+		requests, stopped, commands = fake.Requests(), fake.Stopped(), withoutLoadReads(fake.Calls())
 		if want := [][]int64{{requestID}, {requestID + 1, requestID + 2}}; !slices.EqualFunc(acquired, want, slices.Equal) {
 			t.Errorf("AcquireJobs received %v, want %v", acquired, want)
 		}
@@ -344,7 +360,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		close(session.completedAgain)
 		synctest.Wait()
 		_, acked, _ = session.snapshot()
-		requests, stopped, commands = fake.Requests(), fake.Stopped(), fake.Calls()
+		requests, stopped, commands = fake.Requests(), fake.Stopped(), withoutLoadReads(fake.Calls())
 		if want := []int{1, 2, 3, 4, 5, 6}; !slices.Equal(acked, want) {
 			t.Errorf("acked %v, want each message once: %v", acked, want)
 		}
@@ -355,16 +371,17 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		// Before the idle delay the machine runs; after it, the machine stops once nothing runs.
 		time.Sleep(machineDelay - time.Second)
 		synctest.Wait()
-		commands = fake.Calls()
+		commands = withoutLoadReads(fake.Calls())
 		if slices.Contains(commands, "machine stop "+machineName) {
 			t.Fatalf("the machine stopped before the idle delay: %q", commands)
 		}
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		commands = fake.Calls()
+		commands = withoutLoadReads(fake.Calls())
 		wantCommands = append(wantCommands, inspect, inspect, "ps --quiet", "machine stop "+machineName)
-		if !slices.Equal(commands, wantCommands) {
-			t.Errorf("podman commands = %q, want %q", commands, wantCommands)
+		// A summary after the stop inspects the stopped machine and never starts it.
+		if !slices.Equal(commands[:min(len(commands), len(wantCommands))], wantCommands) || slices.ContainsFunc(commands[min(len(commands), len(wantCommands)):], func(c string) bool { return c != inspect }) {
+			t.Errorf("podman commands = %q, want %q, then inspects only", commands, wantCommands)
 		}
 
 		cancel()
@@ -374,8 +391,41 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		if session.closed != 1 {
 			t.Errorf("session closed %d times, want 1", session.closed)
 		}
-		loggingtest.CheckLines(t, logs.String(), canaries...)
+		records := loggingtest.CheckLines(t, logs.String(), canaries...)
+		completed := 0
+		for _, record := range records {
+			if record.Body == "Getting next message" {
+				t.Errorf("a poll line at %s reached the log, want none at INFO and above", record.Level)
+			}
+			if record.Event == "job.completed" && record.Attributes["vcs.repository.name"].String() == "budget" && record.Attributes["cicd.pipeline.result"].String() == "success" {
+				completed++
+			}
+		}
+		if completed != 3 {
+			t.Errorf("%d job.completed lines of budget with success, want 3", completed)
+		}
+		loaded := 0
+		for _, record := range records {
+			if load, ok := record.Attributes["system.cpu.load_average.1m"]; ok && record.Event == "scaleset.summary" && load.Any() == 0.5 {
+				loaded++
+			}
+		}
+		if loaded == 0 {
+			t.Errorf("no scaleset.summary with the machine's load 0.5 after the interval:\n%s", logs.String())
+		}
 	})
+}
+
+// jobOf returns the base of a job message of the CI workflow of the budget repository, for the runner request ID.
+func jobOf(requestID int64) scaleset.JobMessageBase {
+	return scaleset.JobMessageBase{
+		RunnerRequestID: requestID,
+		RepositoryName:  "budget",
+		OwnerName:       "arcorbis",
+		JobWorkflowRef:  "arcorbis/budget/.github/workflows/ci.yml@refs/heads/develop",
+		JobDisplayName:  "Tests",
+		WorkflowRunID:   41,
+	}
 }
 
 // channelSession serves each message the test sends to one poll, and blocks like an idle long poll in between.
@@ -478,7 +528,7 @@ func TestTheLogOfARunHoldsOnlyLinesOfTheStandard(t *testing.T) {
 			synctest.Wait()
 		}
 		send(1, func(m *scaleset.RunnerScaleSetMessage) {
-			m.JobAvailableMessages = []*scaleset.JobAvailable{{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: requestID}}}
+			m.JobAvailableMessages = []*scaleset.JobAvailable{{JobMessageBase: jobOf(requestID)}}
 		})
 		// Each runner exits before it takes a job: the third exit pauses the class, which starts nothing until the pause ends.
 		for n := range 3 {
@@ -496,12 +546,12 @@ func TestTheLogOfARunHoldsOnlyLinesOfTheStandard(t *testing.T) {
 			t.Fatalf("%d runners started after the pause, want 4", len(requests))
 		}
 		send(1, func(m *scaleset.RunnerScaleSetMessage) {
-			m.JobStartedMessages = []*scaleset.JobStarted{{RunnerName: requests[3].Name, JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: requestID}}}
+			m.JobStartedMessages = []*scaleset.JobStarted{{RunnerName: requests[3].Name, JobMessageBase: jobOf(requestID)}}
 		})
 		fake.Exit(3)
 		synctest.Wait()
 		send(0, func(m *scaleset.RunnerScaleSetMessage) {
-			m.JobCompletedMessages = []*scaleset.JobCompleted{{Result: "succeeded", JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: requestID}}}
+			m.JobCompletedMessages = []*scaleset.JobCompleted{{Result: "succeeded", JobMessageBase: jobOf(requestID)}}
 		})
 		cancel()
 		if err := <-done; err != nil {
@@ -660,12 +710,12 @@ func TestAMacOSJobRunsInATartVMBesideAContainerJob(t *testing.T) {
 		}
 		available := func(id int64) func(*scaleset.RunnerScaleSetMessage) {
 			return func(message *scaleset.RunnerScaleSetMessage) {
-				message.JobAvailableMessages = []*scaleset.JobAvailable{{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: id}}}
+				message.JobAvailableMessages = []*scaleset.JobAvailable{{JobMessageBase: jobOf(id)}}
 			}
 		}
 		jobStarted := func(name string) func(*scaleset.RunnerScaleSetMessage) {
 			return func(message *scaleset.RunnerScaleSetMessage) {
-				message.JobStartedMessages = []*scaleset.JobStarted{{RunnerName: name}}
+				message.JobStartedMessages = []*scaleset.JobStarted{{RunnerName: name, JobMessageBase: jobOf(0)}}
 			}
 		}
 

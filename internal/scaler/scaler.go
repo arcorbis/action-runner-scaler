@@ -40,8 +40,12 @@ type Repairer interface {
 type Message struct {
 	// Available holds the runner request ID of each job offered to the scale set.
 	Available []int64
-	// Started holds the name of each runner on which a job started.
-	Started []string
+	// JobsAssigned holds each job assigned to the scale set.
+	JobsAssigned []Job
+	// JobsStarted holds each job started, with the runner that took it.
+	JobsStarted []Job
+	// JobsCompleted holds each job completed, with its result.
+	JobsCompleted []Job
 	// Assigned is the number of jobs assigned to the scale set. Nil when the poll carries no statistics.
 	Assigned *int
 }
@@ -59,6 +63,8 @@ type Config struct {
 	IdleDelay time.Duration
 	// Repairer runs the repair when the class pauses. Nil skips the repair.
 	Repairer Repairer
+	// Machine reads the load that each summary carries. Nil leaves the load out.
+	Machine Machine
 	// Now is the clock of the crash-loop breaker. Nil reads the system clock.
 	Now func() time.Time
 	// Random is the source of the runner name suffix. Nil reads from the system random generator.
@@ -80,6 +86,9 @@ type Scaler struct {
 	breaker   breaker
 	// desired is the last TotalAssignedJobs seen. Scale is never called concurrently, so it needs no lock.
 	desired int
+	// period counts the polls and jobs since the last summary.
+	periodMu sync.Mutex
+	period   period
 }
 
 // tracked is what the scaler knows of a counted runner.
@@ -126,18 +135,20 @@ func (s *Scaler) Running() int {
 	return int(s.running.Load())
 }
 
-// Scale acquires the jobs of the message and marks the runner of each started job busy.
+// Scale logs and counts the jobs of the message, acquires the jobs offered and marks the runner of each started job busy.
 // It then stops the runners that waited longer than IdleDelay for a job, while more run than are wanted,
 // and starts runners until Running reaches the number of jobs assigned.
 // A full size class ends the starting without an error: a later message starts the rest.
 func (s *Scaler) Scale(ctx context.Context, message Message) error {
+	s.count(message)
+	s.logJobs(message)
 	if err := s.acquire(ctx, message.Available); err != nil {
 		return err
 	}
 	if message.Assigned != nil {
 		s.desired = *message.Assigned
 	}
-	s.markBusy(message.Started)
+	s.markBusy(message.JobsStarted)
 	if err := s.stopIdle(ctx); err != nil {
 		return err
 	}
@@ -153,12 +164,12 @@ func (s *Scaler) Scale(ctx context.Context, message Message) error {
 	return nil
 }
 
-// markBusy marks the runner of each started job busy. A name that is not counted is ignored.
-func (s *Scaler) markBusy(names []string) {
+// markBusy marks the runner of each started job busy. A runner that is not counted is ignored.
+func (s *Scaler) markBusy(jobs []Job) {
 	s.countedMu.Lock()
 	defer s.countedMu.Unlock()
-	for _, name := range names {
-		if r, ok := s.counted[name]; ok {
+	for _, job := range jobs {
+		if r, ok := s.counted[job.Runner]; ok {
 			r.busy = true
 			s.breaker.tookJob()
 		}

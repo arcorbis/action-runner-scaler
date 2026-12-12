@@ -148,7 +148,7 @@ The `run` command writes one JSON object per line to standard error, in the Open
 - `timestamp`: RFC 3339 in UTC with nanoseconds.
 - `severity_text` and `severity_number`: `DEBUG` 5, `INFO` 9, `WARN` 13, `ERROR` 17, `FATAL` 21. Lines below `INFO` are not written.
 - `body`: a fixed sentence.
-- `event_name`: the dotted name of the event, when the line has one. Every line of the `actions/scaleset` listener has `listener.message`, and its attributes start with `listener.`.
+- `event_name`: the dotted name of the event, when the line has one. Every line of the `actions/scaleset` listener has `listener.message`, and its attributes start with `listener.`. The listener's line before each poll, `Getting next message`, is written at `DEBUG`; `scaleset.summary` takes its place.
 - `resource`: `service.name` `action-runner-scaler`, `service.version`, `service.instance.id` drawn at start, `deployment.environment.name` `ci`, and `process.pid`. `OTEL_RESOURCE_ATTRIBUTES` (comma-separated `key=value` pairs, percent-encoded) overrides or adds keys, and `OTEL_SERVICE_NAME` overrides `service.name`. A malformed `OTEL_RESOURCE_ATTRIBUTES` stops `run` before any call to GitHub.
 - `attributes`: the variable data, a group as a dotted prefix. A line at `WARN` and above also carries `code.function.name`, `code.file.path` (relative to the repository root, or `module@version/...` for a library) and `code.line.number`.
 
@@ -166,9 +166,14 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `scaler.stopped` | INFO | none; written when a cancel stopped every class |
 | `scaler.failed` | FATAL | `error.type`, `exception.*`; written when `run` returns an error, before the exit with code 1 |
 | `scaler.panicked` | FATAL | `exception.type`, `exception.stacktrace`; written on a panic in a goroutine of the scaler, before the exit with code 2 |
-| `scaleset.serving` | INFO | `runner.class`, `runner.scale_set.id`, `runner.scale_set.max_runners` |
+| `scaleset.serving` | INFO | `runner.class`, `runner.scale_set.id`, `runner.scale_set.labels` (comma-separated, as GitHub holds them), `runner.scale_set.max_runners` |
+| `scaleset.replaced` | WARN | `runner.class`, `runner.scale_set.id`, `runner.scale_set.labels`, `runner.scale_set.replaced_labels`; written when an update left the old labels of a scale set ([actions/scaleset#140](https://github.com/actions/scaleset/issues/140)) and the scale set was deleted and created again |
+| `scaleset.summary` | INFO | every 10 minutes per class: `runner.class`, `runner.idle.count`, `runner.busy.count`, and since the previous summary `scaleset.poll.count`, `job.assigned.count`, `job.started.count`, `job.completed.count`; while the podman machine runs, `system.cpu.load_average.1m` and `system.memory.available_mib`, read through `podman machine ssh` |
+| `job.assigned` | INFO | `runner.class`, `vcs.repository.name`, `cicd.pipeline.name` (the workflow file), `cicd.pipeline.run.id`, `cicd.pipeline.task.name` (the job) |
+| `job.started` | INFO | the attributes of `job.assigned`, `runner.id`, `job.queue.duration` (from the queueing to the runner) |
+| `job.completed` | INFO; WARN when the result is not `success` | the attributes of `job.assigned`, `cicd.pipeline.result` (`success`, `failure`, `cancellation`), `runner.id` and `job.duration` once a runner took the job |
 | `session.close.failed` | ERROR | `runner.class`, `error.type`, `exception.*` |
-| `listener.message` | as the library writes it | the library's attributes, under `listener.` |
+| `listener.message` | as the library writes it | `runner.class`, `runner.scale_set.id`, and the library's attributes, under `listener.` |
 | `runner.started` | INFO | `runner.id`, `runner.class` |
 | `runner.adopted` | INFO | `runner.id`, `runner.class` |
 | `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` |
@@ -186,3 +191,4 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `machine.stopped` | INFO | `runner.machine.name` |
 | `machine.list.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
 | `machine.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
+| `machine.load.failed` | WARN | `runner.class`, `error.type`, `exception.*`; the summary is written without the load |

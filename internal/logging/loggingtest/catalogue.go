@@ -29,17 +29,43 @@ func withError(attributes map[string]slog.Kind) map[string]slog.Kind {
 	return merged
 }
 
+// jobAttributes returns the attributes of every job record and more: the class, the repository, the workflow, its run and the job's name.
+func jobAttributes(more map[string]slog.Kind) map[string]slog.Kind {
+	merged := map[string]slog.Kind{
+		"runner.class": slog.KindString, "vcs.repository.name": slog.KindString, "cicd.pipeline.name": slog.KindString,
+		"cicd.pipeline.run.id": slog.KindInt64, "cicd.pipeline.task.name": slog.KindString,
+	}
+	maps.Copy(merged, more)
+	return merged
+}
+
 // errorOptional holds the attribute that an error of a safe type adds.
 var errorOptional = map[string]slog.Kind{"exception.message": slog.KindString}
 
 // Catalogue is the event catalogue of arcorbis/homelab-infra#65.
 var Catalogue = map[string]Want{
-	"listener.message":        {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn, slog.LevelError}, Prefix: "listener."},
-	"scaler.started":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class.count": slog.KindInt64}},
-	"scaler.stopped":          {Levels: []slog.Level{slog.LevelInfo}},
-	"scaler.failed":           {Levels: []slog.Level{logging.LevelFatal}, Attributes: withError(nil), Optional: errorOptional},
-	"scaler.panicked":         {Levels: []slog.Level{logging.LevelFatal}, Attributes: map[string]slog.Kind{"exception.type": slog.KindString, "exception.stacktrace": slog.KindString}},
-	"scaleset.serving":        {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.scale_set.id": slog.KindInt64, "runner.scale_set.max_runners": slog.KindInt64}},
+	"listener.message":  {Levels: []slog.Level{slog.LevelDebug, slog.LevelInfo, slog.LevelWarn, slog.LevelError}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.scale_set.id": slog.KindInt64}, Prefix: "listener."},
+	"scaler.started":    {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class.count": slog.KindInt64}},
+	"scaler.stopped":    {Levels: []slog.Level{slog.LevelInfo}},
+	"scaler.failed":     {Levels: []slog.Level{logging.LevelFatal}, Attributes: withError(nil), Optional: errorOptional},
+	"scaler.panicked":   {Levels: []slog.Level{logging.LevelFatal}, Attributes: map[string]slog.Kind{"exception.type": slog.KindString, "exception.stacktrace": slog.KindString}},
+	"scaleset.serving":  {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.scale_set.id": slog.KindInt64, "runner.scale_set.labels": slog.KindString, "runner.scale_set.max_runners": slog.KindInt64}},
+	"scaleset.replaced": {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.scale_set.id": slog.KindInt64, "runner.scale_set.labels": slog.KindString, "runner.scale_set.replaced_labels": slog.KindString}},
+	"scaleset.summary": {
+		Levels: []slog.Level{slog.LevelInfo},
+		Attributes: map[string]slog.Kind{
+			"runner.class": slog.KindString, "runner.idle.count": slog.KindInt64, "runner.busy.count": slog.KindInt64, "scaleset.poll.count": slog.KindInt64,
+			"job.assigned.count": slog.KindInt64, "job.started.count": slog.KindInt64, "job.completed.count": slog.KindInt64,
+		},
+		Optional: map[string]slog.Kind{"system.cpu.load_average.1m": slog.KindFloat64, "system.memory.available_mib": slog.KindInt64},
+	},
+	"job.assigned": {Levels: []slog.Level{slog.LevelInfo}, Attributes: jobAttributes(nil)},
+	"job.started":  {Levels: []slog.Level{slog.LevelInfo}, Attributes: jobAttributes(map[string]slog.Kind{"runner.id": slog.KindString}), Optional: map[string]slog.Kind{"job.queue.duration": slog.KindFloat64}},
+	"job.completed": {
+		Levels:     []slog.Level{slog.LevelInfo, slog.LevelWarn},
+		Attributes: jobAttributes(map[string]slog.Kind{"cicd.pipeline.result": slog.KindString}),
+		Optional:   map[string]slog.Kind{"runner.id": slog.KindString, "job.duration": slog.KindFloat64},
+	},
 	"session.close.failed":    {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.class": slog.KindString}), Optional: errorOptional},
 	"runner.started":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
 	"runner.adopted":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
@@ -61,6 +87,7 @@ var Catalogue = map[string]Want{
 	"machine.kept":         {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString}},
 	"machine.stopped":      {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString}},
 	"machine.list.failed":  {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
+	"machine.load.failed":  {Levels: []slog.Level{slog.LevelWarn}, Attributes: withError(map[string]slog.Kind{"runner.class": slog.KindString}), Optional: errorOptional},
 	"machine.stop.failed":  {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/actions/scaleset"
 
@@ -19,24 +20,36 @@ type ScaleSetClient interface {
 	GetRunnerScaleSet(ctx context.Context, runnerGroupID int, runnerScaleSetName string) (*scaleset.RunnerScaleSet, error)
 	CreateRunnerScaleSet(ctx context.Context, runnerScaleSet *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error)
 	UpdateRunnerScaleSet(ctx context.Context, runnerScaleSetID int, runnerScaleSet *scaleset.RunnerScaleSet) (*scaleset.RunnerScaleSet, error)
+	DeleteRunnerScaleSet(ctx context.Context, runnerScaleSetID int) error
+}
+
+// ScaleSet is the scale set that serves one class, as GitHub holds it.
+type ScaleSet struct {
+	ID     int
+	Name   string
+	Labels []string
+	// ReplacedLabels holds the labels of a scale set that was deleted and created again, because GitHub answered an
+	// update without changing its labels (actions/scaleset#140). Nil when no scale set was replaced.
+	ReplacedLabels []string
 }
 
 // EnsureScaleSets makes one scale set named <host>-<class> exist in the runner group for each class, with the labels
-// of the class, and returns the scale set ID of each class. It creates an absent scale set and updates one whose labels differ.
-func EnsureScaleSets(ctx context.Context, client ScaleSetClient, group, host string, architecture runner.Architecture, classes []runner.Class) (map[runner.ClassName]int, error) {
+// of the class, and returns the scale set of each class. It creates an absent scale set and updates one whose labels
+// differ. When GitHub keeps the old labels after the update, it deletes the scale set and creates it again.
+func EnsureScaleSets(ctx context.Context, client ScaleSetClient, group, host string, architecture runner.Architecture, classes []runner.Class) (map[runner.ClassName]ScaleSet, error) {
 	groupID, err := groupID(ctx, client, group)
 	if err != nil {
 		return nil, err
 	}
-	ids := make(map[runner.ClassName]int, len(classes))
+	sets := make(map[runner.ClassName]ScaleSet, len(classes))
 	for _, class := range classes {
-		id, err := ensureOne(ctx, client, groupID, host, architecture, class)
+		set, err := ensureOne(ctx, client, groupID, host, architecture, class)
 		if err != nil {
 			return nil, fmt.Errorf("size class %q: %w", class.Name, err)
 		}
-		ids[class.Name] = id
+		sets[class.Name] = set
 	}
-	return ids, nil
+	return sets, nil
 }
 
 func groupID(ctx context.Context, client ScaleSetClient, group string) (int, error) {
@@ -53,7 +66,7 @@ func groupID(ctx context.Context, client ScaleSetClient, group string) (int, err
 	return found.ID, nil
 }
 
-func ensureOne(ctx context.Context, client ScaleSetClient, groupID int, host string, architecture runner.Architecture, class runner.Class) (int, error) {
+func ensureOne(ctx context.Context, client ScaleSetClient, groupID int, host string, architecture runner.Architecture, class runner.Class) (ScaleSet, error) {
 	name := host + "-" + string(class.Name)
 	wanted := class.Labels(architecture)
 	desired := &scaleset.RunnerScaleSet{
@@ -64,21 +77,50 @@ func ensureOne(ctx context.Context, client ScaleSetClient, groupID int, host str
 	}
 	existing, err := client.GetRunnerScaleSet(ctx, groupID, name)
 	if err != nil {
-		return 0, fmt.Errorf("get scale set %q: %w", name, err)
+		return ScaleSet{}, fmt.Errorf("get scale set %q: %w", name, err)
 	}
 	if existing == nil {
-		created, err := client.CreateRunnerScaleSet(ctx, desired)
-		if err != nil {
-			return 0, fmt.Errorf("create scale set %q: %w", name, err)
-		}
-		return created.ID, nil
+		return create(ctx, client, desired, wanted)
 	}
-	if !sameLabels(existing.Labels, wanted) {
-		if _, err := client.UpdateRunnerScaleSet(ctx, existing.ID, desired); err != nil {
-			return 0, fmt.Errorf("update scale set %q: %w", name, err)
-		}
+	if sameLabels(existing.Labels, wanted) {
+		return ScaleSet{ID: existing.ID, Name: name, Labels: labelNames(existing.Labels)}, nil
 	}
-	return existing.ID, nil
+	updated, err := client.UpdateRunnerScaleSet(ctx, existing.ID, desired)
+	if err != nil {
+		return ScaleSet{}, fmt.Errorf("update scale set %q: %w", name, err)
+	}
+	if updated != nil && sameLabels(updated.Labels, wanted) {
+		return ScaleSet{ID: existing.ID, Name: name, Labels: labelNames(updated.Labels)}, nil
+	}
+	if err := client.DeleteRunnerScaleSet(ctx, existing.ID); err != nil {
+		return ScaleSet{}, fmt.Errorf("delete scale set %q, whose labels the update did not change: %w", name, err)
+	}
+	set, err := create(ctx, client, desired, wanted)
+	if err != nil {
+		return ScaleSet{}, err
+	}
+	set.ReplacedLabels = labelNames(existing.Labels)
+	return set, nil
+}
+
+// create creates the scale set and fails when GitHub holds other labels than the wanted ones.
+func create(ctx context.Context, client ScaleSetClient, desired *scaleset.RunnerScaleSet, wanted []string) (ScaleSet, error) {
+	created, err := client.CreateRunnerScaleSet(ctx, desired)
+	if err != nil {
+		return ScaleSet{}, fmt.Errorf("create scale set %q: %w", desired.Name, err)
+	}
+	if !sameLabels(created.Labels, wanted) {
+		return ScaleSet{}, fmt.Errorf("scale set %q holds the labels %v, not %v", desired.Name, labelNames(created.Labels), wanted)
+	}
+	return ScaleSet{ID: created.ID, Name: desired.Name, Labels: labelNames(created.Labels)}, nil
+}
+
+func labelNames(labels []scaleset.Label) []string {
+	names := make([]string, len(labels))
+	for i, label := range labels {
+		names[i] = label.Name
+	}
+	return names
 }
 
 // toLabels leaves Type empty: *scaleset.Client sets "System", as the dockerscaleset example does.
@@ -90,15 +132,15 @@ func toLabels(names []string) []scaleset.Label {
 	return labels
 }
 
-// sameLabels compares label names as sets: order and duplicates do not count.
+// sameLabels compares label names as sets, as GitHub matches them: order, duplicates and case do not count.
 func sameLabels(have []scaleset.Label, want []string) bool {
 	haveSet := make(map[string]struct{}, len(have))
 	for _, label := range have {
-		haveSet[label.Name] = struct{}{}
+		haveSet[strings.ToLower(label.Name)] = struct{}{}
 	}
 	wantSet := make(map[string]struct{}, len(want))
 	for _, name := range want {
-		wantSet[name] = struct{}{}
+		wantSet[strings.ToLower(name)] = struct{}{}
 	}
 	return maps.Equal(haveSet, wantSet)
 }
