@@ -28,9 +28,12 @@ const (
 	BackendMacOS Backend = "macos"
 )
 
-// systemLabels holds the system label of the runners of each backend.
+// SelfHosted is the label that every runner of the scaler carries, as GitHub's own self-hosted runners do.
+const SelfHosted = "self-hosted"
+
+// systemLabels holds the system label of the runners of each backend, spelled as GitHub spells its own.
 var systemLabels = map[Backend]string{
-	BackendPodman: "linux",
+	BackendPodman: "Linux",
 	BackendMacOS:  "macOS",
 }
 
@@ -38,6 +41,8 @@ var systemLabels = map[Backend]string{
 type Class struct {
 	Name    ClassName
 	Backend Backend
+	// Size is the size label of the runners: the name of a Podman class, the size of the VM for the macos class.
+	Size string
 	// CPUs, MemoryMiB and ShmMiB are zero for a class whose runners run in no container.
 	CPUs      int
 	MemoryMiB int
@@ -46,13 +51,13 @@ type Class struct {
 }
 
 var classes = []Class{
-	{Name: "small", Backend: BackendPodman, CPUs: 1, MemoryMiB: 2048, ShmMiB: 256},
-	{Name: "medium", Backend: BackendPodman, CPUs: 3, MemoryMiB: 5120, ShmMiB: 1024},
-	{Name: "large", Backend: BackendPodman, CPUs: 4, MemoryMiB: 8192, ShmMiB: 2048},
+	{Name: "small", Backend: BackendPodman, Size: "small", CPUs: 1, MemoryMiB: 2048, ShmMiB: 256},
+	{Name: "medium", Backend: BackendPodman, Size: "medium", CPUs: 3, MemoryMiB: 5120, ShmMiB: 1024},
+	{Name: "large", Backend: BackendPodman, Size: "large", CPUs: 4, MemoryMiB: 8192, ShmMiB: 2048},
 }
 
 // macOS is the class of the runners in a macOS VM. The VM image sets its resources.
-var macOS = Class{Name: "macos", Backend: BackendMacOS}
+var macOS = Class{Name: "macos", Backend: BackendMacOS, Size: "medium"}
 
 // Classes returns the Podman classes from the smallest to the largest.
 func Classes() []Class {
@@ -74,7 +79,7 @@ func LookupClass(name string) (Class, error) {
 	return Class{}, fmt.Errorf("unknown size class %q", name)
 }
 
-// Labels returns the labels of a runner of the class: its name, the system label of its backend and the architecture.
+// Labels returns the labels of a runner of the class: self-hosted, the system of its backend, the architecture and the size.
 func (c Class) Labels(architecture Architecture) []string {
-	return []string{string(c.Name), systemLabels[c.Backend], string(architecture)}
+	return []string{SelfHosted, systemLabels[c.Backend], string(architecture), c.Size}
 }

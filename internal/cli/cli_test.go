@@ -430,10 +430,10 @@ func TestTheMacOSObjectServesTheMacOSScaleSetWithTheTartRuntime(t *testing.T) {
 		synctest.Wait()
 
 		labels := h.client.labelsOf()
-		if want := []string{"macos", "macOS", "ARM64"}; !slices.Equal(labels["canary-host-macos"], want) {
+		if want := []string{"self-hosted", "macOS", "ARM64", "medium"}; !slices.Equal(labels["canary-host-macos"], want) {
 			t.Errorf("labels of the macos scale set = %q, want %q", labels["canary-host-macos"], want)
 		}
-		if want := []string{"small", "linux", "ARM64"}; !slices.Equal(labels["canary-host-small"], want) {
+		if want := []string{"self-hosted", "Linux", "ARM64", "small"}; !slices.Equal(labels["canary-host-small"], want) {
 			t.Errorf("labels of the small scale set = %q, want %q", labels["canary-host-small"], want)
 		}
 		if l := h.listener(14); l == nil || l.config.MaxRunners != 2 {
