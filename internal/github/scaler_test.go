@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
@@ -42,11 +43,90 @@ func TestTranslateKeepsTheJobsTheStartsAndTheAssignedCount(t *testing.T) {
 	if !slices.Equal(got.Available, []int64{11, 12}) {
 		t.Errorf("Available = %v, want [11 12]", got.Available)
 	}
-	if !slices.Equal(got.Started, []string{"mac-mini-small-aaaaaaaa"}) {
-		t.Errorf("Started = %q, want [mac-mini-small-aaaaaaaa]", got.Started)
+	if len(got.JobsStarted) != 1 || got.JobsStarted[0].Runner != "mac-mini-small-aaaaaaaa" {
+		t.Errorf("JobsStarted = %+v, want one on mac-mini-small-aaaaaaaa", got.JobsStarted)
 	}
 	if got.Assigned == nil || *got.Assigned != 4 {
 		t.Errorf("Assigned = %v, want 4", got.Assigned)
+	}
+}
+
+// queued is the queue time of every job message of the translation tests.
+var queued = time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+
+// jobBase returns the base of a job message of the budget CI workflow, run 77, job « Tests ».
+func jobBase() scaleset.JobMessageBase {
+	return scaleset.JobMessageBase{
+		RepositoryName:     "budget",
+		OwnerName:          "arcorbis",
+		JobWorkflowRef:     "arcorbis/budget/.github/workflows/ci.yml@refs/pull/9/merge",
+		JobDisplayName:     "Tests",
+		WorkflowRunID:      77,
+		QueueTime:          queued,
+		ScaleSetAssignTime: queued.Add(2 * time.Second),
+		RunnerAssignTime:   queued.Add(40 * time.Second),
+		FinishTime:         queued.Add(5*time.Minute + 40*time.Second),
+	}
+}
+
+func TestTranslateDescribesEachJobAssignedStartedAndCompleted(t *testing.T) {
+	message := &scaleset.RunnerScaleSetMessage{
+		JobAssignedMessages:  []*scaleset.JobAssigned{{JobMessageBase: jobBase()}, nil},
+		JobStartedMessages:   []*scaleset.JobStarted{{RunnerName: "mac-small-aaaaaaaa", JobMessageBase: jobBase()}},
+		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "mac-small-aaaaaaaa", Result: "Failed", JobMessageBase: jobBase()}, nil},
+	}
+	got := github.Translate(message)
+	job := scaler.Job{Repository: "budget", Workflow: ".github/workflows/ci.yml", Name: "Tests", RunID: 77}
+	if !slices.Equal(got.JobsAssigned, []scaler.Job{job}) {
+		t.Errorf("JobsAssigned = %+v, want %+v", got.JobsAssigned, job)
+	}
+	started := job
+	started.Runner = "mac-small-aaaaaaaa"
+	started.Waited = 40 * time.Second
+	if !slices.Equal(got.JobsStarted, []scaler.Job{started}) {
+		t.Errorf("JobsStarted = %+v, want %+v", got.JobsStarted, started)
+	}
+	completed := job
+	completed.Runner = "mac-small-aaaaaaaa"
+	completed.Result = scaler.ResultFailure
+	completed.Ran = 5 * time.Minute
+	if !slices.Equal(got.JobsCompleted, []scaler.Job{completed}) {
+		t.Errorf("JobsCompleted = %+v, want %+v", got.JobsCompleted, completed)
+	}
+}
+
+func TestTranslateGivesEachResultItsPipelineResult(t *testing.T) {
+	for reported, want := range map[string]string{
+		"Succeeded": scaler.ResultSuccess,
+		"succeeded": scaler.ResultSuccess,
+		"Failed":    scaler.ResultFailure,
+		"Canceled":  scaler.ResultCancellation,
+		"cancelled": scaler.ResultCancellation,
+		"Abandoned": "abandoned",
+	} {
+		message := &scaleset.RunnerScaleSetMessage{JobCompletedMessages: []*scaleset.JobCompleted{{Result: reported, JobMessageBase: jobBase()}}}
+		if got := github.Translate(message).JobsCompleted[0].Result; got != want {
+			t.Errorf("result of %q = %q, want %q", reported, got, want)
+		}
+	}
+}
+
+func TestTranslateOfAJobCancelledBeforeAnyRunnerHasNoRunnerAndNoRunTime(t *testing.T) {
+	base := jobBase()
+	base.RunnerAssignTime = time.Time{}
+	message := &scaleset.RunnerScaleSetMessage{JobCompletedMessages: []*scaleset.JobCompleted{{Result: "Canceled", JobMessageBase: base}}}
+	got := github.Translate(message).JobsCompleted[0]
+	if got.Runner != "" || got.Ran != 0 || got.Result != scaler.ResultCancellation {
+		t.Errorf("completed = %+v, want no runner, no run time and a cancellation", got)
+	}
+}
+
+func TestTranslateKeepsAWorkflowReferenceOfAnotherRepositoryWhole(t *testing.T) {
+	base := jobBase()
+	base.JobWorkflowRef = "arcorbis/actions/.github/workflows/semgrep.yml@refs/tags/semgrep-v1.0.0"
+	message := &scaleset.RunnerScaleSetMessage{JobAssignedMessages: []*scaleset.JobAssigned{{JobMessageBase: base}}}
+	if got := github.Translate(message).JobsAssigned[0].Workflow; got != base.JobWorkflowRef {
+		t.Errorf("Workflow = %q, want the whole reference %q", got, base.JobWorkflowRef)
 	}
 }
 

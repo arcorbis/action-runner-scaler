@@ -160,6 +160,31 @@ func (m *Machine) ensure(ctx context.Context) error {
 	return nil
 }
 
+// Load reads the load average over one minute and the available memory of the machine. It reports false, without
+// an error, when the machine does not run: the read never starts it.
+func (m *Machine) Load(ctx context.Context) (runner.Load, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state, err := m.commands.Output(ctx, "machine", "inspect", "--format", "{{.State}}", m.name)
+	if err != nil {
+		return runner.Load{}, false, fmt.Errorf("inspect podman machine %s: %w", m.name, err)
+	}
+	if strings.TrimSpace(state) != runningState {
+		return runner.Load{}, false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
+	defer cancel()
+	output, err := m.commands.Output(ctx, "machine", "ssh", m.name, "cat", loadAverageFile, memoryFile)
+	if err != nil {
+		return runner.Load{}, false, fmt.Errorf("read the load of podman machine %s: %w", m.name, err)
+	}
+	load, err := parseLoad(output)
+	if err != nil {
+		return runner.Load{}, false, fmt.Errorf("read the load of podman machine %s: %w", m.name, err)
+	}
+	return load, true, nil
+}
+
 // armTimer starts the idle timer. The caller holds mu.
 func (m *Machine) armTimer() {
 	m.cancelTimer()
