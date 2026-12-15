@@ -63,8 +63,8 @@ type Config struct {
 	IdleDelay time.Duration
 	// Repairer runs the repair when the class pauses. Nil skips the repair.
 	Repairer Repairer
-	// Machine reads the load that each summary carries. Nil leaves the load out.
-	Machine Machine
+	// Metrics counts the polls, the jobs, the exits and the failed removals. Nil counts nothing.
+	Metrics Metrics
 	// Now is the clock of the crash-loop breaker. Nil reads the system clock.
 	Now func() time.Time
 	// Random is the source of the runner name suffix. Nil reads from the system random generator.
@@ -79,6 +79,7 @@ type Config struct {
 type Scaler struct {
 	config  Config
 	logger  *slog.Logger
+	metrics Metrics
 	running atomic.Int64
 	// counted holds the runners counted in running, by name.
 	countedMu sync.Mutex
@@ -86,9 +87,6 @@ type Scaler struct {
 	breaker   breaker
 	// desired is the last TotalAssignedJobs seen. Scale is never called concurrently, so it needs no lock.
 	desired int
-	// period counts the polls and jobs since the last summary.
-	periodMu sync.Mutex
-	period   period
 }
 
 // tracked is what the scaler knows of a counted runner.
@@ -127,7 +125,11 @@ func New(config Config) (*Scaler, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Scaler{config: config, logger: logger, counted: map[string]*tracked{}}, nil
+	var counter Metrics = noMetrics{}
+	if config.Metrics != nil {
+		counter = config.Metrics
+	}
+	return &Scaler{config: config, logger: logger, metrics: counter, counted: map[string]*tracked{}}, nil
 }
 
 // Running returns the number of runner containers started and not yet exited.
@@ -135,13 +137,13 @@ func (s *Scaler) Running() int {
 	return int(s.running.Load())
 }
 
-// Scale logs and counts the jobs of the message, acquires the jobs offered and marks the runner of each started job busy.
+// Scale marks the poll, logs and counts the jobs of the message, acquires the jobs offered and marks the runner of each started job busy.
 // It then stops the runners that waited longer than IdleDelay for a job, while more run than are wanted,
 // and starts runners until Running reaches the number of jobs assigned.
 // A full size class ends the starting without an error: a later message starts the rest.
 func (s *Scaler) Scale(ctx context.Context, message Message) error {
-	s.count(message)
-	s.logJobs(message)
+	s.metrics.Polled(s.config.Class.Name)
+	s.reportJobs(message)
 	if err := s.acquire(ctx, message.Available); err != nil {
 		return err
 	}
@@ -288,6 +290,7 @@ func (zeroes) Read(p []byte) (int, error) {
 // track counts a runner, logs the event, and releases its place once exited is closed.
 // The event is runner.started or runner.adopted.
 // A runner started now is idle until a job starts on it; an adopted one is busy.
+// Each exit is counted with its reason.
 // A runner that exits before it took a job, unless the end of ctx caused the exit, is removed from GitHub.
 // An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit.
 // A panic in the exit watcher is written as scaler.panicked and exits the process.
@@ -310,6 +313,7 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 		s.logger.Info("runner exited", s.runnerAttributes(logging.EventRunnerExited, name,
 			logging.Seconds(logging.AttributeDuration, time.Since(entry.started)),
 			slog.Bool(logging.AttributeBusy, busy))...)
+		s.metrics.RunnerExited(s.config.Class.Name, exitReason(busy, stopping, ctx.Err() != nil))
 		if busy || ctx.Err() != nil {
 			return
 		}
@@ -320,11 +324,13 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 	}()
 }
 
-// remove deletes the registration of a runner that exited before it took a job. A failure is logged and does not stop the class.
+// remove deletes the registration of a runner that exited before it took a job. A failure is logged and counted,
+// and does not stop the class.
 func (s *Scaler) remove(ctx context.Context, name string) {
 	removed, err := s.config.Registrations.Remove(ctx, name)
 	if err != nil {
 		s.logger.Error("runner not removed", s.runnerAttributes(logging.EventRunnerRemoveFailed, name, logging.Error(err))...)
+		s.metrics.RegistrationError(err)
 		return
 	}
 	if removed {
@@ -339,6 +345,20 @@ func (s *Scaler) runnerAttributes(event, name string, more ...any) []any {
 		slog.String(logging.AttributeRunnerID, runner.ID(name)),
 		slog.String(logging.AttributeClass, string(s.config.Class.Name)),
 	}, more...)
+}
+
+// Runners returns the number of counted runners waiting for a job and the number running one.
+func (s *Scaler) Runners() (available, busy int) {
+	s.countedMu.Lock()
+	defer s.countedMu.Unlock()
+	for _, r := range s.counted {
+		if r.busy {
+			busy++
+		} else {
+			available++
+		}
+	}
+	return available, busy
 }
 
 func (s *Scaler) isCounted(name string) bool {
@@ -370,6 +390,7 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 			}
 			s.logger.Info("runner stopped", s.runnerAttributes(logging.EventRunnerStopped, name,
 				slog.String(logging.AttributeStopReason, logging.StopReasonSurplus))...)
+			s.metrics.RunnerExited(class, ExitSurplus)
 			continue
 		}
 		if err != nil {

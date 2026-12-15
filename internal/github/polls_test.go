@@ -38,7 +38,7 @@ func TestTheRecordOfEachPollIsWrittenAtDebug(t *testing.T) {
 
 func TestNoPollLineReachesALogOfInfoAndAbove(t *testing.T) {
 	var out bytes.Buffer
-	logger := github.QuietPolls(slog.New(logging.NewHandler(&out, logging.Resource{})))
+	logger := github.QuietPolls(slog.New(logging.NewHandler(&out, logging.Resource{}, nil)))
 	for range 10 {
 		logger.Info("Getting next message")
 	}

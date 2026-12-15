@@ -25,6 +25,8 @@ type Commands interface {
 type Machine struct {
 	// Logger receives one record per machine start and stop, and per failure. Nil discards them.
 	Logger *slog.Logger
+	// Metrics counts each failure of the idle stop. Nil counts nothing.
+	Metrics Recorder
 
 	name      string
 	idleDelay time.Duration
@@ -216,6 +218,7 @@ func (m *Machine) expire(generation uint64) {
 	foreign, err := m.commands.Output(context.Background(), "ps", "--quiet")
 	if err != nil {
 		m.logger().Error("list podman containers failed, machine kept", m.attributes(logging.EventMachineListFailed, logging.Error(err))...)
+		recorderOr(m.Metrics).PodmanError(err)
 		return
 	}
 	if strings.TrimSpace(foreign) != "" {
@@ -225,6 +228,7 @@ func (m *Machine) expire(generation uint64) {
 	// A shutdown never interrupts the stop: the machine would stay up for nothing.
 	if _, err := m.commands.Output(context.Background(), "machine", "stop", m.name); err != nil {
 		m.logger().Error("stop podman machine failed", m.attributes(logging.EventMachineStopFailed, logging.Error(err))...)
+		recorderOr(m.Metrics).PodmanError(err)
 		return
 	}
 	m.logger().Info("podman machine stopped", m.attributes(logging.EventMachineStopped)...)

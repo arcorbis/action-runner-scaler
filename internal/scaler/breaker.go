@@ -56,6 +56,11 @@ func (b *breaker) isPaused(now time.Time) bool {
 	return now.Before(b.pausedUntil)
 }
 
+// Paused reports whether the class is paused after repeated early exits.
+func (s *Scaler) Paused() bool {
+	return s.breaker.isPaused(s.now())
+}
+
 func (s *Scaler) now() time.Time {
 	if s.config.Now != nil {
 		return s.config.Now()

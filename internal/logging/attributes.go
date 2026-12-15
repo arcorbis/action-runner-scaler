@@ -31,17 +31,10 @@ const (
 	AttributeWorkflow            = "cicd.pipeline.name"
 	AttributeWorkflowRunID       = "cicd.pipeline.run.id"
 	AttributeJobName             = "cicd.pipeline.task.name"
-	AttributeJobResult           = "cicd.pipeline.result"
+	AttributeJobID               = "cicd.pipeline.task.run.id"
+	AttributeJobResult           = "cicd.pipeline.task.run.result"
 	AttributeJobQueueDuration    = "job.queue.duration"
 	AttributeJobDuration         = "job.duration"
-	AttributeRunnersIdle         = "runner.idle.count"
-	AttributeRunnersBusy         = "runner.busy.count"
-	AttributePolls               = "scaleset.poll.count"
-	AttributeJobsAssigned        = "job.assigned.count"
-	AttributeJobsStarted         = "job.started.count"
-	AttributeJobsCompleted       = "job.completed.count"
-	AttributeLoadAverage         = "system.cpu.load_average.1m"
-	AttributeAvailableMemory     = "system.memory.available_mib"
 )
 
 // The values of runner.stop.reason.

@@ -26,6 +26,8 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/github"
 	"github.com/arcorbis/action-runner-scaler/internal/github/githubtest"
 	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
+	"github.com/arcorbis/action-runner-scaler/internal/metrics"
+	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
@@ -345,11 +347,11 @@ func newHarness(key credentials.Key) *harness {
 			h.listeners[config.ScaleSetID] = l
 			return l, nil
 		},
-		NewPodman: func(path string, environment []string, _ *slog.Logger) (cli.Podman, error) {
+		NewPodman: func(path string, environment []string, _ *slog.Logger, _ podman.Recorder) (cli.Podman, error) {
 			h.podman.path, h.podman.env = path, environment
 			return h.podman, nil
 		},
-		NewTart: func(config tart.Config, _ *slog.Logger) (runner.Runtime, error) {
+		NewTart: func(config tart.Config, _ *slog.Logger, _ tart.Recorder) (runner.Runtime, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			h.tartConfigs = append(h.tartConfigs, config)
@@ -1120,15 +1122,16 @@ func TestTheDefaultTartRunsItsProgramsWithTheHomeDirectoryAlone(t *testing.T) {
 	t.Setenv("HOME", filepath.Join(directory, "canaryhome"))
 	t.Setenv("CANARY_VARIABLE", "inherited")
 	logger := slog.New(slog.DiscardHandler)
+	registry := metrics.New(metrics.Config{})
 	runtime, err := cli.DefaultDependencies().NewTart(tart.Config{
 		TartPath: program, SSHPath: "/opt/invented/ssh", Image: "invented-runner-macos", GuestUser: "runner",
 		SSHKeyPath: "/opt/invented/runner-key", Host: hostLabel, BootTimeout: 2 * time.Minute,
-	}, logger)
+	}, logger, registry)
 	if err != nil {
 		t.Fatalf("NewTart: %v", err)
 	}
-	if vms, ok := runtime.(*tart.Runtime); !ok || vms.Logger != logger {
-		t.Errorf("NewTart = %T, want a tart runtime that logs to the run's logger", runtime)
+	if vms, ok := runtime.(*tart.Runtime); !ok || vms.Logger != logger || vms.Metrics != tart.Recorder(registry) {
+		t.Errorf("NewTart = %T, want a tart runtime that logs to the run's logger and counts on its registry", runtime)
 	}
 	names, err := runtime.List(context.Background(), "macos")
 	if err != nil {

@@ -10,7 +10,6 @@ const (
 	EventScalerPanicked        = "scaler.panicked"
 	EventScaleSetServing       = "scaleset.serving"
 	EventScaleSetReplaced      = "scaleset.replaced"
-	EventScaleSetSummary       = "scaleset.summary"
 	EventJobAssigned           = "job.assigned"
 	EventJobStarted            = "job.started"
 	EventJobCompleted          = "job.completed"
@@ -34,6 +33,7 @@ const (
 	EventMachineListFailed     = "machine.list.failed"
 	EventMachineStopFailed     = "machine.stop.failed"
 	EventMachineLoadFailed     = "machine.load.failed"
+	EventMetricsServing        = "metrics.serving"
 )
 
 // Event returns the attribute that names the event of a record.

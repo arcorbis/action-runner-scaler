@@ -38,7 +38,7 @@ type line map[string]any
 func newLogger(t *testing.T) (*slog.Logger, *bytes.Buffer) {
 	t.Helper()
 	var buffer bytes.Buffer
-	return slog.New(logging.NewHandler(&buffer, fixedResource(t))), &buffer
+	return slog.New(logging.NewHandler(&buffer, fixedResource(t), nil)), &buffer
 }
 
 // decode returns the single line of the buffer, and fails when the buffer holds another number of lines.
@@ -68,7 +68,7 @@ func (l line) attributes(t *testing.T) map[string]any {
 func handle(t *testing.T, level slog.Level, at time.Time, pc uintptr) line {
 	t.Helper()
 	var buffer bytes.Buffer
-	handler := logging.NewHandler(&buffer, fixedResource(t))
+	handler := logging.NewHandler(&buffer, fixedResource(t), nil)
 	if err := handler.Handle(context.Background(), slog.NewRecord(at, level, "something happened", pc)); err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +137,27 @@ func TestDebugIsOffByDefault(t *testing.T) {
 	logger.Debug("detail")
 	if buffer.Len() != 0 {
 		t.Fatalf("a DEBUG line was written: %q", buffer.String())
+	}
+}
+
+func TestTheLevelOfTheHandlerFollowsItsLeveler(t *testing.T) {
+	var buffer bytes.Buffer
+	level := new(slog.LevelVar)
+	logger := slog.New(logging.NewHandler(&buffer, fixedResource(t), level).WithGroup("listener"))
+	logger.Debug("detail")
+	if buffer.Len() != 0 {
+		t.Fatalf("a DEBUG line was written at INFO: %q", buffer.String())
+	}
+	level.Set(slog.LevelDebug)
+	logger.Debug("detail")
+	if got := decode(t, &buffer); got["severity_text"] != "DEBUG" {
+		t.Fatalf("severity_text = %v, want DEBUG once the level is DEBUG", got["severity_text"])
+	}
+	buffer.Reset()
+	level.Set(slog.LevelError)
+	logger.Warn("warning")
+	if buffer.Len() != 0 {
+		t.Fatalf("a WARN line was written at ERROR: %q", buffer.String())
 	}
 }
 
@@ -246,7 +267,7 @@ func TestAnEventNameOfTheRecordMovesToTheTopLevel(t *testing.T) {
 
 func TestNestedGroupsJoinTheirNames(t *testing.T) {
 	var buffer bytes.Buffer
-	handler := logging.NewHandler(&buffer, fixedResource(t)).WithGroup("listener").WithGroup("").WithGroup("session")
+	handler := logging.NewHandler(&buffer, fixedResource(t), nil).WithGroup("listener").WithGroup("").WithGroup("session")
 	slog.New(handler).Info("session opened", slog.Int("id", 3))
 	want := map[string]any{"listener.session.id": float64(3)}
 	if attributes := decode(t, &buffer).attributes(t); !reflect.DeepEqual(attributes, want) {

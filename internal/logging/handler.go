@@ -32,13 +32,14 @@ type handler struct {
 	prefix string
 }
 
-// NewHandler returns a handler that writes one JSON line per record of level INFO and above to w.
+// NewHandler returns a handler that writes one JSON line per record of the level of leveler and above to w,
+// INFO and above when leveler is nil.
 // An event_name attribute given outside any group becomes the line's event_name; every other attribute goes
 // under attributes, a group as a dotted prefix, and an attribute with an empty value is left out.
 // A record of level WARN and above carries its code location.
-func NewHandler(w io.Writer, resource Resource) slog.Handler {
+func NewHandler(w io.Writer, resource Resource, leveler slog.Leveler) slog.Handler {
 	return &handler{
-		inner:    slog.NewJSONHandler(w, &slog.HandlerOptions{ReplaceAttr: renameBuiltIn}),
+		inner:    slog.NewJSONHandler(w, &slog.HandlerOptions{Level: leveler, ReplaceAttr: renameBuiltIn}),
 		resource: resource.attr(),
 		locator:  newLocator(),
 	}

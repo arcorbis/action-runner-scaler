@@ -57,5 +57,5 @@ func StderrLogger(t testing.TB) *slog.Logger {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return slog.New(logging.NewHandler(os.Stderr, resource))
+	return slog.New(logging.NewHandler(os.Stderr, resource, nil))
 }

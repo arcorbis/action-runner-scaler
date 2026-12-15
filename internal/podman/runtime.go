@@ -26,6 +26,8 @@ const (
 type Runtime struct {
 	// Logger receives one record per container exit and per repair step. Nil discards them.
 	Logger *slog.Logger
+	// Metrics counts each non-zero exit and each failed repair step. Nil counts nothing.
+	Metrics Recorder
 
 	path        string
 	environment []string
@@ -52,7 +54,7 @@ func New(path string, environment []string) (*Runtime, error) {
 
 // Run builds the invocation of the request and starts `podman` with its arguments, in the base environment plus the environment of the invocation.
 // It returns once the process started. The process is not bound to ctx: a shutdown never kills a runner in its job.
-// Its output is discarded. exited is closed after the process ended and its exit code was logged.
+// Its output is discarded. exited is closed after the process ended and its exit code was logged, and counted when it is not 0.
 func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{}, error) {
 	invocation, err := BuildInvocation(request)
 	if err != nil {
@@ -73,6 +75,7 @@ func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{
 		level := slog.LevelInfo
 		if code != 0 {
 			level = slog.LevelWarn
+			recorderOr(r.Metrics).NonZeroExit(request.Class.Name)
 		}
 		r.logger().Log(context.Background(), level, "runner container exited",
 			logging.Event(logging.EventRunnerContainerExited),
