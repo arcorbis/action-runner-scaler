@@ -65,7 +65,7 @@ func get(t *testing.T, method, url string) (int, string) {
 }
 
 func TestTheEndpointServesTheRegistryOnLoopback(t *testing.T) {
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	registry.SetMaxRunners("small", 4)
 	url, _ := serve(t, registry)
 	if err := testutil.ScrapeAndCompare(url+"/metrics", strings.NewReader(`
@@ -91,7 +91,7 @@ runner_scaler_build_info{version="v1.2.3"} 1
 }
 
 func TestTheEndpointAnswersOnlyAGetOfMetrics(t *testing.T) {
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	url, _ := serve(t, registry)
 	for _, c := range []struct {
 		method, path string
@@ -109,7 +109,7 @@ func TestTheEndpointAnswersOnlyAGetOfMetrics(t *testing.T) {
 }
 
 func TestServeStopsWhenItsContextEnds(t *testing.T) {
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	url, stop := serve(t, registry)
 	if status, _ := get(t, http.MethodGet, url+"/metrics"); status != http.StatusOK {
 		t.Fatalf("GET = %d before the stop", status)
@@ -124,7 +124,7 @@ func TestServeStopsWhenItsContextEnds(t *testing.T) {
 
 func TestAClientThatSendsNoHeaderIsCutOff(t *testing.T) {
 	t.Parallel()
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	url, _ := serve(t, registry)
 	connection, err := net.Dial("tcp", strings.TrimPrefix(url, "http://"))
 	if err != nil {

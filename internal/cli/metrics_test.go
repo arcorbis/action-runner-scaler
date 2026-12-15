@@ -171,12 +171,9 @@ func TestARunWithoutAMetricsObjectServesNoMetrics(t *testing.T) {
 	})
 }
 
-func TestARunServesTheMetricsOfItsClassesAndMachine(t *testing.T) {
+func TestARunServesTheMetricsOfItsClasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newMetricsRun(credentials.Key{})
-		r.podman.Commands.Outputs = map[string]string{
-			"machine ssh " + machineName + " cat /proc/loadavg /proc/meminfo": "0.50 0.40 0.30 1/90 77\nMemAvailable:    2097152 kB\n",
-		}
 		path := writeMacOSConfig(t, writeToken(t), map[string]int{"small": 2, "medium": 3}, machineName)
 		r.start(withFields(t, path, map[string]any{"metrics": map[string]any{"listen": metricsAddress}}))
 		synctest.Wait()
@@ -198,16 +195,7 @@ runner_scaler_max_runners{runner_class="small"} 2
 runner_scaler_class_paused{runner_class="macos"} 0
 runner_scaler_class_paused{runner_class="medium"} 0
 runner_scaler_class_paused{runner_class="small"} 0
-# HELP runner_scaler_machine_load1 Load average over one minute of the machine that runs the runners of the class.
-# TYPE runner_scaler_machine_load1 gauge
-runner_scaler_machine_load1{runner_class="medium"} 0.5
-runner_scaler_machine_load1{runner_class="small"} 0.5
-# HELP runner_scaler_machine_memory_available_bytes Memory available to new processes on the machine that runs the runners of the class, in bytes.
-# TYPE runner_scaler_machine_memory_available_bytes gauge
-runner_scaler_machine_memory_available_bytes{runner_class="medium"} 2.147483648e+09
-runner_scaler_machine_memory_available_bytes{runner_class="small"} 2.147483648e+09
-`, "runner_scaler_build_info", "runner_scaler_max_runners", "runner_scaler_class_paused", "runner_scaler_machine_load1",
-			"runner_scaler_machine_memory_available_bytes")
+`, "runner_scaler_build_info", "runner_scaler_max_runners", "runner_scaler_class_paused")
 		if got, err := testutil.GatherAndCount(r.built().Gatherer(), "cicd_worker_count"); err != nil || got != 6 {
 			t.Errorf("%d cicd_worker_count series, %v, want two per class", got, err)
 		}

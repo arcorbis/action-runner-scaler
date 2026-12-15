@@ -29,12 +29,9 @@ const (
 )
 
 const (
-	bytesPerMiB = 1 << 20
-	// loadTimeout bounds the read of the load of a machine during a scrape.
-	loadTimeout = 5 * time.Second
 	// metricsPath is the one path the endpoint serves.
 	metricsPath = "/metrics"
-	// The timeouts of the endpoint. A scrape of the registry reads the load of a machine within loadTimeout.
+	// The timeouts of the endpoint.
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 10 * time.Second
 	writeTimeout      = 30 * time.Second

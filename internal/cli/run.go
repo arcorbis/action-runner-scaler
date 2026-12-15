@@ -53,7 +53,7 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	defer cancel()
 	var registry *metrics.Registry
 	if cfg.Metrics != nil {
-		registry = deps.NewMetrics(metrics.Config{Version: deps.Version, Logger: logger})
+		registry = deps.NewMetrics(metrics.Config{Version: deps.Version})
 		listener, err := deps.ListenMetrics(cfg.Metrics.Listen)
 		if err != nil {
 			return fmt.Errorf("serve the metrics: %w", err)
@@ -173,8 +173,6 @@ type backend struct {
 	runtime runner.Runtime
 	// repairer is nil for the macos class: a pause of that class repairs nothing.
 	repairer scaler.Repairer
-	// machine reads the load of the podman machine for the metrics. Nil without a machine, and for the macos class.
-	machine metrics.Machine
 }
 
 // classCount is the number of classes the configuration serves, the macos class included.
@@ -197,7 +195,7 @@ func newBackends(cfg config.Config, deps Dependencies, logger *slog.Logger, regi
 		if maximum, ok := cfg.Classes[class.Name]; ok {
 			backends = append(backends, backend{
 				class: class, maximum: maximum, image: cfg.Image,
-				runtime: containers.runtime, repairer: containers.repairer, machine: containers.machine,
+				runtime: containers.runtime, repairer: containers.repairer,
 			})
 		}
 	}
@@ -219,17 +217,14 @@ func newBackends(cfg config.Config, deps Dependencies, logger *slog.Logger, regi
 	return append(backends, backend{class: runner.MacOS(), maximum: cfg.MacOS.MaxRunners, image: cfg.MacOS.Image, runtime: vms}), nil
 }
 
-// podmanParts is what the container classes share: the runtime, the repairer of the container storage, and the
-// reader of the machine's load.
+// podmanParts is what the container classes share: the runtime and the repairer of the container storage.
 type podmanParts struct {
 	runtime  runner.Runtime
 	repairer scaler.Repairer
-	// machine is nil when the configuration names no podman machine.
-	machine metrics.Machine
 }
 
 // newPodmanRuntime returns the podman runtime, wrapped by the machine when the configuration names one,
-// the podman runtime itself as the repairer of the container storage, and the machine as the reader of its load.
+// and the podman runtime itself as the repairer of the container storage.
 func newPodmanRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger, registry *metrics.Registry) (podmanParts, error) {
 	runtime, err := deps.NewPodman(cfg.Podman.Path, cfg.Podman.Environment, logger, registry)
 	if err != nil {
@@ -244,7 +239,7 @@ func newPodmanRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger,
 	}
 	wrapped.Logger = logger
 	wrapped.Metrics = registry
-	return podmanParts{runtime: wrapped, repairer: runtime, machine: wrapped}, nil
+	return podmanParts{runtime: wrapped, repairer: runtime}, nil
 }
 
 // serve runs one goroutine per class, cancels the others on the first error, waits for all and returns that error.
@@ -324,9 +319,6 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 	}
 	registry.SetMaxRunners(class.Name, maximum)
 	registry.AddClass(class.Name, scale)
-	if b.machine != nil {
-		registry.AddMachine(class.Name, b.machine)
-	}
 	if err := scale.Adopt(ctx); err != nil {
 		return err
 	}

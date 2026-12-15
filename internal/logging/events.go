@@ -32,7 +32,6 @@ const (
 	EventMachineStopped        = "machine.stopped"
 	EventMachineListFailed     = "machine.list.failed"
 	EventMachineStopFailed     = "machine.stop.failed"
-	EventMachineLoadFailed     = "machine.load.failed"
 	EventMetricsServing        = "metrics.serving"
 )
 

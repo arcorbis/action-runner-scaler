@@ -196,7 +196,6 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `machine.stopped` | INFO | `runner.machine.name` |
 | `machine.list.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
 | `machine.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
-| `machine.load.failed` | WARN | `runner.class`, `error.type`, `exception.*`; written when a read of the load at a scrape fails after a read that succeeded, or at the first read; the scrape holds no load for the class |
 
 ## Observability
 
@@ -228,10 +227,8 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 | `runner_scaler_runner_nonzero_exits_total` | counter, a container or VM that exited with a code other than 0 | `runner_class` |
 | `runner_scaler_listener_last_message_timestamp_seconds` | gauge, the Unix time of the last answer to a poll | `runner_class` |
 | `cicd_system_errors_total` | counter | `cicd_system_component` (`listener`, `registration`, `podman`, `tart`), `error_type` (the `error.type` of the log line) |
-| `runner_scaler_machine_load1` | gauge, read at the scrape while the podman machine runs | `runner_class` |
-| `runner_scaler_machine_memory_available_bytes` | gauge, read at the scrape while the podman machine runs | `runner_class` |
 | `runner_scaler_build_info` | gauge, always 1 | `version` |
 
-A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` or `surplus` when the scaler stopped it for that reason, `shutdown` when `run` ended, and `early` otherwise. The machine gauges have a series only for the classes that run on a podman machine, and none while the machine is stopped or its read fails; a read waits at most 5 seconds. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
+A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` or `surplus` when the scaler stopped it for that reason, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
 
 In a container, `metrics.listen` is `0.0.0.0:<port>`, and the port is published on `127.0.0.1` of the host only.

@@ -10,19 +10,16 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/arcorbis/action-runner-scaler/internal/logging"
-	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
 	"github.com/arcorbis/action-runner-scaler/internal/metrics"
 )
 
-// newRegistry returns a registry of version v1.2.3 whose clock stands still, and the recorder of its log.
-func newRegistry(t *testing.T) (*metrics.Registry, *loggingtest.Recorder) {
+// newRegistry returns a registry of version v1.2.3 whose clock stands still.
+func newRegistry(t *testing.T) *metrics.Registry {
 	t.Helper()
-	logs := loggingtest.New()
 	return metrics.New(metrics.Config{
 		Version: "v1.2.3",
-		Logger:  logs.Logger(),
 		Now:     func() time.Time { return time.Unix(1765771200, 500_000_000) },
-	}), logs
+	})
 }
 
 // compare fails the test when the named metrics of the registry differ from the exposition text want.
@@ -34,7 +31,7 @@ func compare(t *testing.T, registry *metrics.Registry, want string, names ...str
 }
 
 func TestTheBuildInfoCarriesTheVersion(t *testing.T) {
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	compare(t, registry, `
 # HELP runner_scaler_build_info Always 1, with the version of the scaler as a label.
 # TYPE runner_scaler_build_info gauge
@@ -43,7 +40,7 @@ runner_scaler_build_info{version="v1.2.3"} 1
 }
 
 func TestTheMaximumOfEachClassIsAGauge(t *testing.T) {
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	registry.SetMaxRunners("small", 4)
 	registry.SetMaxRunners("macos", 2)
 	compare(t, registry, `
@@ -55,7 +52,7 @@ runner_scaler_max_runners{runner_class="small"} 4
 }
 
 func TestAStartedJobFillsTheQueueHistogram(t *testing.T) {
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	registry.JobStarted("small", "budget", 40*time.Second)
 	registry.JobStarted("small", "budget", 0)
 	compare(t, registry, `
@@ -78,7 +75,7 @@ runner_scaler_job_queue_duration_seconds_count{runner_class="small",vcs_reposito
 }
 
 func TestACompletedJobFillsTheDurationHistogramOfItsResult(t *testing.T) {
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	registry.JobCompleted("medium", "actions", "failure", 25*time.Minute)
 	registry.JobCompleted("medium", "actions", "cancellation", 0)
 	compare(t, registry, `
@@ -101,7 +98,7 @@ runner_scaler_job_duration_seconds_count{cicd_pipeline_task_run_result="failure"
 }
 
 func TestEachExitIsCountedByClassAndReason(t *testing.T) {
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	for _, reason := range []string{"job", "job", "idle", "surplus", "early", "shutdown"} {
 		registry.RunnerExited("small", reason)
 	}
@@ -119,7 +116,7 @@ runner_scaler_runner_exits_total{reason="surplus",runner_class="small"} 1
 }
 
 func TestEachNonZeroExitIsCountedByClass(t *testing.T) {
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	registry.NonZeroExit("large")
 	registry.NonZeroExit("large")
 	registry.NonZeroExit("macos")
@@ -132,7 +129,7 @@ runner_scaler_runner_nonzero_exits_total{runner_class="macos"} 1
 }
 
 func TestEachComponentCountsItsErrorsByTheirLogType(t *testing.T) {
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	wrapped := fmt.Errorf("close: %w", errors.New("canary-host refused"))
 	registry.ListenerError(wrapped)
 	registry.RegistrationError(errors.New("canary-runner-name"))
@@ -153,7 +150,7 @@ cicd_system_errors_total{cicd_system_component="tart",error_type="*errors.joinEr
 }
 
 func TestAPollStampsTheTimeOfTheLastMessageOfItsClass(t *testing.T) {
-	registry, _ := newRegistry(t)
+	registry := newRegistry(t)
 	registry.Polled("small")
 	compare(t, registry, `
 # HELP runner_scaler_listener_last_message_timestamp_seconds Unix time of the last answer to a poll of the listener of the class, in seconds.
@@ -175,5 +172,4 @@ func TestANilRegistryRecordsNothing(t *testing.T) {
 	registry.PodmanError(errors.New("x"))
 	registry.TartError(errors.New("x"))
 	registry.AddClass("small", &fakeClass{})
-	registry.AddMachine("small", &fakeMachine{})
 }

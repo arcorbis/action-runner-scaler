@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"log/slog"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -15,8 +14,6 @@ import (
 type Config struct {
 	// Version is the release of the scaler, the label of runner_scaler_build_info.
 	Version string
-	// Logger receives machine.load.failed. Nil discards it.
-	Logger *slog.Logger
 	// Now is the clock of the last message of a listener. Nil reads the system clock.
 	Now func() time.Time
 }
@@ -38,10 +35,6 @@ type Registry struct {
 
 // New returns a registry that holds every metric of the scaler.
 func New(config Config) *Registry {
-	logger := config.Logger
-	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
-	}
 	now := config.Now
 	if now == nil {
 		now = time.Now
@@ -49,7 +42,7 @@ func New(config Config) *Registry {
 	r := &Registry{
 		registry: prometheus.NewRegistry(),
 		now:      now,
-		state:    newState(logger),
+		state:    newState(),
 		maxRunners: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "runner_scaler_max_runners",
 			Help: "Largest number of runners of the class at once.",
@@ -113,14 +106,6 @@ func (r *Registry) AddClass(class runner.ClassName, source Class) {
 		return
 	}
 	r.state.addClass(class, source)
-}
-
-// AddMachine reads the load of the machine that runs the runners of the class at each scrape.
-func (r *Registry) AddMachine(class runner.ClassName, machine Machine) {
-	if r == nil {
-		return
-	}
-	r.state.addMachine(class, machine)
 }
 
 // Polled stamps the time of the last answer to a poll of the listener of the class.

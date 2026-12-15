@@ -15,10 +15,7 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 )
 
-var (
-	_ podman.Recorder = (*metrics.Registry)(nil)
-	_ metrics.Machine = (*podman.Machine)(nil)
-)
+var _ podman.Recorder = (*metrics.Registry)(nil)
 
 // compare fails the test when the named metrics of the registry differ from the exposition text want.
 func compare(t *testing.T, registry *metrics.Registry, want string, names ...string) {
