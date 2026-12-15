@@ -68,13 +68,14 @@ func Translate(message *scaleset.RunnerScaleSetMessage) scaler.Message {
 	return translated
 }
 
-// describe returns the repository, workflow, run and name of a job message.
+// describe returns the repository, workflow, run, name and ID of a job message.
 func describe(job scaleset.JobMessageBase) scaler.Job {
 	return scaler.Job{
 		Repository: job.RepositoryName,
 		Workflow:   workflowPath(job.JobWorkflowRef, job.OwnerName, job.RepositoryName),
 		Name:       job.JobDisplayName,
 		RunID:      job.WorkflowRunID,
+		ID:         job.JobID,
 	}
 }
 

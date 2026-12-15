@@ -54,6 +54,19 @@ func TestAnErrorGivesItsTypeAndItsWholeChainWithoutMessages(t *testing.T) {
 	}
 }
 
+func TestTheTypeOfAnErrorIsItsErrorType(t *testing.T) {
+	err := fmt.Errorf("repair: %w", exitError(t))
+	if got := logging.ErrorType(err); got != "*fmt.wrapError" {
+		t.Errorf("ErrorType = %q, want *fmt.wrapError", got)
+	}
+	if got, want := logging.ErrorType(err), errorAttributes(t, err)["error.type"]; got != want {
+		t.Errorf("ErrorType = %q, want the error.type of the line, %v", got, want)
+	}
+	if got := logging.ErrorType(safeError{exitError(t)}); got != "logging_test.safeError" {
+		t.Errorf("ErrorType = %q, want logging_test.safeError", got)
+	}
+}
+
 func TestTheMessageOfAnUnlistedTypeIsNeverWritten(t *testing.T) {
 	logger, buffer := newLogger(t)
 	logger.Error("repair step failed", logging.Error(fmt.Errorf("token=canary %w", errors.New("/home/canary"))))

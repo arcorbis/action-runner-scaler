@@ -14,7 +14,8 @@ type repairStep struct {
 	arguments []string
 }
 
-// Repair checks and repairs the container storage, then pulls the image. A failure of one step is logged and does not stop the next.
+// Repair checks and repairs the container storage, then pulls the image. A failure of one step is logged and counted,
+// and does not stop the next.
 func (r *Runtime) Repair(ctx context.Context, class runner.ClassName, image string) {
 	steps := []repairStep{
 		{logging.RepairStepSystemCheck, []string{"system", "check", "--repair"}},
@@ -24,6 +25,7 @@ func (r *Runtime) Repair(ctx context.Context, class runner.ClassName, image stri
 		attributes := []any{slog.String(logging.AttributeClass, string(class)), slog.String(logging.AttributeRepairStep, step.name)}
 		if _, err := r.output(ctx, step.arguments...); err != nil {
 			r.logger().Error("repair step failed", append(attributes, logging.Event(logging.EventRepairStepFailed), logging.Error(err))...)
+			recorderOr(r.Metrics).PodmanError(err)
 			continue
 		}
 		r.logger().Info("repair step done", append(attributes, logging.Event(logging.EventRepairStepDone))...)

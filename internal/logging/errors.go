@@ -27,7 +27,7 @@ func Error(err error) slog.Attr {
 	if err == nil {
 		return slog.Attr{}
 	}
-	kind := fmt.Sprintf("%T", err)
+	kind := ErrorType(err)
 	attributes := []slog.Attr{slog.String(AttributeErrorType, kind), slog.String(AttributeExceptionType, kind)}
 	if safe, ok := err.(SafeError); ok {
 		attributes = append(attributes, slog.String(AttributeExceptionMessage, safe.SafeMessage()))
@@ -35,6 +35,11 @@ func Error(err error) slog.Attr {
 	trace := strings.Join(appendChain(nil, err, "", ""), "\n")
 	attributes = append(attributes, slog.String(AttributeExceptionStacktrace, cut(trace)))
 	return slog.Attr{Value: slog.GroupValue(attributes...)}
+}
+
+// ErrorType returns the dynamic Go type of err, the value of error.type.
+func ErrorType(err error) string {
+	return fmt.Sprintf("%T", err)
 }
 
 // appendChain appends the lines of the chain of err: the first with first in front, the others with rest.
@@ -61,7 +66,7 @@ func appendChain(lines []string, err error, first, rest string) []string {
 
 // describe returns the type of err, and its own message when the type is a SafeError.
 func describe(err error) string {
-	kind := fmt.Sprintf("%T", err)
+	kind := ErrorType(err)
 	if safe, ok := err.(SafeError); ok {
 		return kind + ": " + safe.SafeMessage()
 	}

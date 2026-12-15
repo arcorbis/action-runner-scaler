@@ -38,7 +38,7 @@ func fixedResource(t *testing.T) logging.Resource {
 func resourceOf(t *testing.T, resource logging.Resource) map[string]any {
 	t.Helper()
 	var buffer bytes.Buffer
-	slog.New(logging.NewHandler(&buffer, resource)).Info("started")
+	slog.New(logging.NewHandler(&buffer, resource, nil)).Info("started")
 	got, ok := decode(t, &buffer)["resource"].(map[string]any)
 	if !ok {
 		t.Fatalf("line has no resource object: %q", buffer.String())

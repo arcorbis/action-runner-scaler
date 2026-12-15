@@ -54,7 +54,7 @@ func TestTranslateKeepsTheJobsTheStartsAndTheAssignedCount(t *testing.T) {
 // queued is the queue time of every job message of the translation tests.
 var queued = time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
 
-// jobBase returns the base of a job message of the budget CI workflow, run 77, job « Tests ».
+// jobBase returns the base of a job message of the budget CI workflow, run 77, job « Tests » and its ID.
 func jobBase() scaleset.JobMessageBase {
 	return scaleset.JobMessageBase{
 		RepositoryName:     "budget",
@@ -62,6 +62,7 @@ func jobBase() scaleset.JobMessageBase {
 		JobWorkflowRef:     "arcorbis/budget/.github/workflows/ci.yml@refs/pull/9/merge",
 		JobDisplayName:     "Tests",
 		WorkflowRunID:      77,
+		JobID:              "8f2c1b6e-4d3a-4c5b-9e7f-0a1b2c3d4e5f",
 		QueueTime:          queued,
 		ScaleSetAssignTime: queued.Add(2 * time.Second),
 		RunnerAssignTime:   queued.Add(40 * time.Second),
@@ -76,7 +77,7 @@ func TestTranslateDescribesEachJobAssignedStartedAndCompleted(t *testing.T) {
 		JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: "mac-small-aaaaaaaa", Result: "Failed", JobMessageBase: jobBase()}, nil},
 	}
 	got := github.Translate(message)
-	job := scaler.Job{Repository: "budget", Workflow: ".github/workflows/ci.yml", Name: "Tests", RunID: 77}
+	job := scaler.Job{Repository: "budget", Workflow: ".github/workflows/ci.yml", Name: "Tests", RunID: 77, ID: "8f2c1b6e-4d3a-4c5b-9e7f-0a1b2c3d4e5f"}
 	if !slices.Equal(got.JobsAssigned, []scaler.Job{job}) {
 		t.Errorf("JobsAssigned = %+v, want %+v", got.JobsAssigned, job)
 	}

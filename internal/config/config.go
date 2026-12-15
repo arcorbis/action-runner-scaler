@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,7 +37,14 @@ const (
 	maxMacOSRunners = 2
 	minBootTimeout  = 30 * time.Second
 	maxBootTimeout  = 10 * time.Minute
+	maxPort         = 65535
 )
+
+// portPattern is a port number in decimal digits, without a sign.
+var portPattern = regexp.MustCompile(`^[0-9]+$`)
+
+// logLevels maps each value of log_level to its level.
+var logLevels = map[string]slog.Level{"DEBUG": slog.LevelDebug, "INFO": slog.LevelInfo, "WARN": slog.LevelWarn, "ERROR": slog.LevelError}
 
 // Config describes one host. It holds identifiers and paths, never a secret.
 type Config struct {
@@ -55,6 +65,16 @@ type Config struct {
 	RunnerIdleDelay time.Duration
 	// MacOS is the macOS VM backend. Nil when the host has none.
 	MacOS *MacOS
+	// LogLevel is the lowest level of a log line. INFO when the file sets none.
+	LogLevel slog.Level
+	// Metrics is the Prometheus endpoint. Nil when the host serves none.
+	Metrics *Metrics
+}
+
+// Metrics describes the HTTP endpoint that serves the metrics to Prometheus.
+type Metrics struct {
+	// Listen is the `<host>:<port>` address the endpoint listens on.
+	Listen string
 }
 
 // MacOS describes the backend that runs each runner of the macos class in a disposable tart VM.
@@ -109,6 +129,12 @@ type file struct {
 	Podman             *filePodman    `json:"podman"`
 	RunnerIdleDelay    *string        `json:"runner_idle_delay"`
 	MacOS              *fileMacOS     `json:"macos"`
+	LogLevel           *string        `json:"log_level"`
+	Metrics            *fileMetrics   `json:"metrics"`
+}
+
+type fileMetrics struct {
+	Listen *string `json:"listen"`
 }
 
 type fileGitHubApp struct {
@@ -210,7 +236,45 @@ func (f file) validate() (Config, error) {
 	if config.MacOS, err = f.MacOS.validate(); err != nil {
 		return Config{}, err
 	}
+	if config.LogLevel, err = checkLogLevel(f.LogLevel); err != nil {
+		return Config{}, err
+	}
+	if config.Metrics, err = f.Metrics.validate(); err != nil {
+		return Config{}, err
+	}
 	return config, nil
+}
+
+// checkLogLevel returns INFO for an absent log_level.
+func checkLogLevel(value *string) (slog.Level, error) {
+	if value == nil {
+		return slog.LevelInfo, nil
+	}
+	level, ok := logLevels[*value]
+	if !ok {
+		return 0, fmt.Errorf("log_level %q is none of DEBUG, INFO, WARN and ERROR", *value)
+	}
+	return level, nil
+}
+
+// validate returns nil for an absent metrics object. Its errors never hold the address.
+func (m *fileMetrics) validate() (*Metrics, error) {
+	if m == nil {
+		return nil, nil
+	}
+	listen, err := required("metrics.listen", m.Listen)
+	if err != nil {
+		return nil, err
+	}
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil || host == "" {
+		return nil, errors.New("metrics.listen is not <host>:<port>")
+	}
+	number, err := strconv.Atoi(port)
+	if !portPattern.MatchString(port) || err != nil || number < 1 || number > maxPort {
+		return nil, fmt.Errorf("metrics.listen has a port outside 1 to %d", maxPort)
+	}
+	return &Metrics{Listen: listen}, nil
 }
 
 // validate returns nil for an absent macos object.

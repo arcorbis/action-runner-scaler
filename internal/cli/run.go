@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/config"
 	"github.com/arcorbis/action-runner-scaler/internal/github"
 	"github.com/arcorbis/action-runner-scaler/internal/logging"
+	"github.com/arcorbis/action-runner-scaler/internal/metrics"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
@@ -38,13 +40,76 @@ func parseRun(args []string, stderr io.Writer) (string, error) {
 	return *path, nil
 }
 
-func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logger) error {
+// run serves the classes of the configuration at path until ctx ends. level takes the log level of the configuration.
+func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logger, level *slog.LevelVar) error {
 	defer logging.Recover(logger)
 	cfg, err := config.Load(path)
 	if err != nil {
 		return err
 	}
+	level.Set(cfg.LogLevel)
 	logger.Info("scaler started", logging.Event(logging.EventScalerStarted), slog.Int(logging.AttributeClassCount, classCount(cfg)))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var registry *metrics.Registry
+	if cfg.Metrics != nil {
+		registry = deps.NewMetrics(metrics.Config{Version: deps.Version})
+		listener, err := deps.ListenMetrics(cfg.Metrics.Listen)
+		if err != nil {
+			return fmt.Errorf("serve the metrics: %w", err)
+		}
+		endpoint := startEndpoint(registry, listener, cancel, logger)
+		served := serveClasses(ctx, cfg, deps, logger, registry)
+		// A failure of the endpoint cancels the classes: it is the cause of their end.
+		if err := endpoint.stop(); err != nil {
+			return err
+		}
+		if served != nil {
+			return served
+		}
+	} else if err := serveClasses(ctx, cfg, deps, logger, registry); err != nil {
+		return err
+	}
+	logger.Info("scaler stopped", logging.Event(logging.EventScalerStopped))
+	return nil
+}
+
+// endpoint is the metrics endpoint of a run.
+type endpoint struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	once   sync.Once
+	err    error
+}
+
+// startEndpoint serves the registry on listener until stop. A failure of the endpoint cancels the run through stopRun.
+func startEndpoint(registry *metrics.Registry, listener net.Listener, stopRun context.CancelFunc, logger *slog.Logger) *endpoint {
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &endpoint{cancel: cancel, done: make(chan struct{})}
+	logger.Info("serving the metrics", logging.Event(logging.EventMetricsServing))
+	go func() {
+		defer close(e.done)
+		defer logging.Recover(logger)
+		if err := registry.Serve(ctx, listener); err != nil {
+			e.err = err
+			stopRun()
+		}
+	}()
+	return e
+}
+
+// stop ends the endpoint, waits for it and returns its failure. Later calls return the same failure.
+func (e *endpoint) stop() error {
+	e.once.Do(func() {
+		e.cancel()
+		<-e.done
+	})
+	return e.err
+}
+
+// serveClasses reads the key, ensures the scale sets and serves every class until ctx ends or a class fails.
+// registry is nil without a metrics object.
+func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, logger *slog.Logger, registry *metrics.Registry) error {
 	token, err := deps.LoadToken(cfg.BootstrapTokenPath)
 	if err != nil {
 		return err
@@ -53,7 +118,7 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 	if err != nil {
 		return err
 	}
-	backends, err := newBackends(cfg, deps, logger)
+	backends, err := newBackends(cfg, deps, logger, registry)
 	if err != nil {
 		return err
 	}
@@ -93,14 +158,9 @@ func run(ctx context.Context, path string, deps Dependencies, logger *slog.Logge
 				slog.String(logging.AttributeReplacedLabels, strings.Join(set.ReplacedLabels, ",")))
 		}
 	}
-	err = serve(ctx, logger, backends, func(ctx context.Context, b backend) error {
-		return serveClass(ctx, b, sets[b.class.Name], cfg, deps, client, pool, logger)
+	return serve(ctx, logger, backends, func(ctx context.Context, b backend) error {
+		return serveClass(ctx, b, sets[b.class.Name], cfg, deps, client, pool, logger, registry)
 	})
-	if err != nil {
-		return err
-	}
-	logger.Info("scaler stopped", logging.Event(logging.EventScalerStopped))
-	return nil
 }
 
 // backend is how one class of the host runs its runners.
@@ -113,8 +173,6 @@ type backend struct {
 	runtime runner.Runtime
 	// repairer is nil for the macos class: a pause of that class repairs nothing.
 	repairer scaler.Repairer
-	// machine reads the load of the podman machine for the summaries. Nil without a machine, and for the macos class.
-	machine scaler.Machine
 }
 
 // classCount is the number of classes the configuration serves, the macos class included.
@@ -127,8 +185,8 @@ func classCount(cfg config.Config) int {
 
 // newBackends returns the backend of each container class of the configuration, from the smallest to the largest,
 // then the backend of the macos class when the configuration has one.
-func newBackends(cfg config.Config, deps Dependencies, logger *slog.Logger) ([]backend, error) {
-	containers, err := newPodmanRuntime(cfg, deps, logger)
+func newBackends(cfg config.Config, deps Dependencies, logger *slog.Logger, registry *metrics.Registry) ([]backend, error) {
+	containers, err := newPodmanRuntime(cfg, deps, logger, registry)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +195,7 @@ func newBackends(cfg config.Config, deps Dependencies, logger *slog.Logger) ([]b
 		if maximum, ok := cfg.Classes[class.Name]; ok {
 			backends = append(backends, backend{
 				class: class, maximum: maximum, image: cfg.Image,
-				runtime: containers.runtime, repairer: containers.repairer, machine: containers.machine,
+				runtime: containers.runtime, repairer: containers.repairer,
 			})
 		}
 	}
@@ -152,26 +210,23 @@ func newBackends(cfg config.Config, deps Dependencies, logger *slog.Logger) ([]b
 		SSHKeyPath:  cfg.MacOS.SSHKeyPath,
 		Host:        cfg.Host,
 		BootTimeout: cfg.MacOS.BootTimeout,
-	}, logger)
+	}, logger, registry)
 	if err != nil {
 		return nil, err
 	}
 	return append(backends, backend{class: runner.MacOS(), maximum: cfg.MacOS.MaxRunners, image: cfg.MacOS.Image, runtime: vms}), nil
 }
 
-// podmanParts is what the container classes share: the runtime, the repairer of the container storage, and the
-// reader of the machine's load.
+// podmanParts is what the container classes share: the runtime and the repairer of the container storage.
 type podmanParts struct {
 	runtime  runner.Runtime
 	repairer scaler.Repairer
-	// machine is nil when the configuration names no podman machine.
-	machine scaler.Machine
 }
 
 // newPodmanRuntime returns the podman runtime, wrapped by the machine when the configuration names one,
-// the podman runtime itself as the repairer of the container storage, and the machine as the reader of its load.
-func newPodmanRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger) (podmanParts, error) {
-	runtime, err := deps.NewPodman(cfg.Podman.Path, cfg.Podman.Environment, logger)
+// and the podman runtime itself as the repairer of the container storage.
+func newPodmanRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger, registry *metrics.Registry) (podmanParts, error) {
+	runtime, err := deps.NewPodman(cfg.Podman.Path, cfg.Podman.Environment, logger, registry)
 	if err != nil {
 		return podmanParts{}, err
 	}
@@ -183,7 +238,8 @@ func newPodmanRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger)
 		return podmanParts{}, err
 	}
 	wrapped.Logger = logger
-	return podmanParts{runtime: wrapped, repairer: runtime, machine: wrapped}, nil
+	wrapped.Metrics = registry
+	return podmanParts{runtime: wrapped, repairer: runtime}, nil
 }
 
 // serve runs one goroutine per class, cancels the others on the first error, waits for all and returns that error.
@@ -215,7 +271,8 @@ func serve(ctx context.Context, logger *slog.Logger, backends []backend, serveOn
 }
 
 // serveClass runs the listener of one class. Its session closes after the listener returned, with a context that outlives the cancel.
-func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, logger *slog.Logger) error {
+// registry is nil without a metrics object.
+func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, logger *slog.Logger, registry *metrics.Registry) error {
 	class := b.class
 	scaleSetID := set.ID
 	session, err := client.MessageSessionClient(ctx, scaleSetID, cfg.Host)
@@ -224,6 +281,7 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 	}
 	defer func() {
 		if err := session.Close(context.WithoutCancel(ctx)); err != nil {
+			registry.ListenerError(err)
 			logger.Error("close the message session failed", logging.Event(logging.EventSessionCloseFailed),
 				slog.String(logging.AttributeClass, string(class.Name)), logging.Error(err))
 		}
@@ -251,7 +309,7 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 		Registrations: registrations,
 		Runtime:       b.runtime,
 		Repairer:      b.repairer,
-		Machine:       b.machine,
+		Metrics:       registry,
 		Places:        pool,
 		IdleDelay:     cfg.RunnerIdleDelay,
 		Logger:        logger,
@@ -259,12 +317,11 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 	if err != nil {
 		return err
 	}
+	registry.SetMaxRunners(class.Name, maximum)
+	registry.AddClass(class.Name, scale)
 	if err := scale.Adopt(ctx); err != nil {
 		return err
 	}
-	summaries, stopSummaries := context.WithCancel(ctx)
-	defer stopSummaries()
-	go scale.Summarize(summaries)
 	logger.Info("serving the scale set", logging.Event(logging.EventScaleSetServing),
 		slog.String(logging.AttributeClass, string(class.Name)),
 		slog.Int(logging.AttributeScaleSetID, scaleSetID),
