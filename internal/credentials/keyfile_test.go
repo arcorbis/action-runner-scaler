@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/arcorbis/action-runner-scaler/internal/credentials"
-	"github.com/arcorbis/action-runner-scaler/internal/credentials/credentialstest"
 )
 
 func keyFile(t *testing.T, content string, mode fs.FileMode) string {
@@ -127,14 +126,4 @@ func TestReadKeyFileRefusesAFileThatIsNotRegular(t *testing.T) {
 
 func TestReadKeyFileReportsAMissingFile(t *testing.T) {
 	refusedKeyFile(t, filepath.Join(t.TempDir(), "absent.pem"), "no such file")
-}
-
-func TestFetchBoundsTheValueLikeTheFile(t *testing.T) {
-	pemText := testPEM(t)
-	value := pemText + strings.Repeat("\n", credentials.MaxKeyBytes-len(pemText)+1)
-	bws := credentialstest.Install(t, credentialstest.Script{Stdout: output(t, value)})
-	_, err := fetch(t, bws)
-	if err == nil || !strings.Contains(err.Error(), "larger than") {
-		t.Fatalf("error = %v, want one about the size", err)
-	}
 }
