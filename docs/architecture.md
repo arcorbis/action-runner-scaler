@@ -120,7 +120,7 @@ flowchart TB
 |---|---|
 | `cli` | Commands `run`, `install`, `update` and `version` |
 | `config` | The configuration file of a host |
-| `credentials` | The bootstrap token, then the App key from Bitwarden |
+| `credentials` | The App key from a file, or the bootstrap token then the App key from Bitwarden |
 | `github` | Client, scale sets, message sessions, listeners and runner registrations |
 | `scaler` | One runner per assigned job, idle stop, early-exit pause |
 | `runner` | Size classes, unique names, the pool of places and the runtime interface |

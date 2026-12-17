@@ -362,7 +362,8 @@ func newHarness(key credentials.Key) *harness {
 			h.token = token.Reveal()
 			return h.key, h.fetchErr
 		},
-		LoadToken: credentials.LoadToken,
+		LoadToken:   credentials.LoadToken,
+		ReadKeyFile: credentials.ReadKeyFile,
 		LookupEnv: func(name string) (string, bool) {
 			value, ok := h.environment[name]
 			return value, ok
@@ -704,6 +705,85 @@ func TestClientFailure(t *testing.T) {
 	err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "invented client failure") {
 		t.Fatalf("Run = %v", err)
+	}
+}
+
+// writeKeyFileConfig writes the configuration of writeConfig with key_file in place of bitwarden and the token.
+func writeKeyFileConfig(t *testing.T, keyPath string) string {
+	t.Helper()
+	path := writeConfig(t, "", map[string]int{"small": 1}, "")
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree map[string]any
+	if err := json.Unmarshal(content, &tree); err != nil {
+		t.Fatal(err)
+	}
+	delete(tree, "bitwarden")
+	delete(tree, "bootstrap_token_path")
+	tree["key_file"] = keyPath
+	if content, err = json.Marshal(tree); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func writeKey(t *testing.T, mode os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "app-key.pem")
+	if err := os.WriteFile(path, []byte(keyPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// noBitwarden fails the test when the run reaches the token or bws.
+func noBitwarden(t *testing.T, h *harness) {
+	t.Helper()
+	h.deps.LoadToken = func(string) (credentials.Token, error) {
+		t.Error("the run loaded the bootstrap token")
+		return credentials.Token{}, errors.New("unexpected")
+	}
+}
+
+func TestRunWithKeyFileReadsTheFileAndNeverStartsBws(t *testing.T) {
+	h := newHarness(credentials.Key{})
+	noBitwarden(t, h)
+	h.deps.NewClient = func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error) {
+		h.client.config = config
+		return nil, errors.New("invented client failure")
+	}
+	path := writeKeyFileConfig(t, writeKey(t, 0o600))
+	err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "invented client failure") {
+		t.Fatalf("Run = %v", err)
+	}
+	if got := h.client.config.GitHubAppAuth.PrivateKey; got != keyPEM {
+		t.Errorf("the client received the key %q, want the content of the file", got)
+	}
+	if h.fetchCall.Load() != 0 {
+		t.Error("the run started bws")
+	}
+}
+
+func TestRunWithAKeyFileOpenToOthersStopsBeforeGitHub(t *testing.T) {
+	h := newHarness(credentials.Key{})
+	noBitwarden(t, h)
+	keyPath := writeKey(t, 0o644)
+	path := writeKeyFileConfig(t, keyPath)
+	err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), keyPath) || strings.Contains(err.Error(), keyBody) {
+		t.Fatalf("Run = %v, want an error naming the file without its content", err)
+	}
+	if h.clientNew.Load() != 0 || h.fetchCall.Load() != 0 {
+		t.Error("the run reached GitHub or bws")
 	}
 }
 

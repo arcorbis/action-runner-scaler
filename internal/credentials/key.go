@@ -25,6 +25,8 @@ const (
 	// outputBytes bounds what FetchKey reads from each output stream of bws.
 	outputBytes = 1 << 20
 	waitDelay   = 5 * time.Second
+	// MaxKeyBytes bounds a private key in PEM form, from a file or from bws.
+	MaxKeyBytes = 16 << 10
 )
 
 var (
@@ -106,11 +108,22 @@ func keyOf(output []byte) (string, error) {
 	if parsed.Value == nil {
 		return "", errors.New("output has no value")
 	}
-	block, _ := pem.Decode([]byte(*parsed.Value))
-	if block == nil || !isKeyType(block.Type) {
-		return "", errors.New("value is not a PEM private key")
+	if err := checkKey(*parsed.Value); err != nil {
+		return "", fmt.Errorf("value %w", err)
 	}
 	return *parsed.Value, nil
+}
+
+// checkKey returns an error unless text is a PEM private key of at most MaxKeyBytes. The error never holds text.
+func checkKey(text string) error {
+	if len(text) > MaxKeyBytes {
+		return fmt.Errorf("is larger than %d bytes", MaxKeyBytes)
+	}
+	block, _ := pem.Decode([]byte(text))
+	if block == nil || !isKeyType(block.Type) {
+		return errors.New("is not a PEM private key")
+	}
+	return nil
 }
 
 func isKeyType(name string) bool {
