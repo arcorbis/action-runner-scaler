@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.5.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.4.0...v1.5.0) (2026-12-17)
+
+
+### Features
+
+* **credentials:** read the app key from a file ([#123](https://github.com/arcorbis/action-runner-scaler/issues/123)) ([0ba3678](https://github.com/arcorbis/action-runner-scaler/commit/0ba3678c0519d3e98f3e92216225fe2800c168f8))
+* **credentials:** read the key file at each app token ([#125](https://github.com/arcorbis/action-runner-scaler/issues/125)) ([a5e47d8](https://github.com/arcorbis/action-runner-scaler/commit/a5e47d8ddf93cae151198bc95f7e91780a12573e)), closes [#124](https://github.com/arcorbis/action-runner-scaler/issues/124)
+* **metrics:** serve prometheus metrics and join the job log lines ([bd5a040](https://github.com/arcorbis/action-runner-scaler/commit/bd5a04087aef0280dcb151ff8add9c9422443fc7))
+* **metrics:** serve prometheus metrics and join the job log lines ([#121](https://github.com/arcorbis/action-runner-scaler/issues/121)) ([1c23961](https://github.com/arcorbis/action-runner-scaler/commit/1c239619be6a04bf3df8aebefd43e91ad99377bd))
+
 ## [1.4.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.3.0...v1.4.0) (2026-12-12)
 
 
