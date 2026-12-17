@@ -62,12 +62,22 @@ func updateService(ctx context.Context, args []string, deps Dependencies, stderr
 	if *noRestart {
 		return nil
 	}
-	name, restartArgs, err := service.RestartCommand(deps.GOOS, deps.Getuid())
+	home, err := deps.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("the binary is installed but the service did not restart: locate the home directory: %w", err)
+	}
+	commands, err := service.RestartCommands(deps.GOOS, deps.Getuid(), home)
 	if err != nil {
 		return fmt.Errorf("the binary is installed but the service did not restart: %w", err)
 	}
-	if err := deps.RunCommand(ctx, name, restartArgs...); err != nil {
-		return fmt.Errorf("the binary is installed but the service did not restart; run %q: %w", strings.Join(append([]string{name}, restartArgs...), " "), err)
+	for i, command := range commands {
+		if err := deps.RunCommand(ctx, command[0], command[1:]...); err != nil {
+			pending := make([]string, 0, len(commands)-i)
+			for _, rest := range commands[i:] {
+				pending = append(pending, strings.Join(rest, " "))
+			}
+			return fmt.Errorf("the binary is installed but the service did not restart; run %q: %w", strings.Join(pending, " && "), err)
+		}
 	}
 	return nil
 }

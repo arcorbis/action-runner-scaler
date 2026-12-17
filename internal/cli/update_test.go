@@ -34,7 +34,9 @@ type updateHarness struct {
 	mu       sync.Mutex
 	paths    []string
 	commands []string
-	restart  error
+	// failOn makes the command that contains it fail with restart.
+	failOn  string
+	restart error
 }
 
 // newUpdateHarness serves the release tag with a new binary and installs an old binary under a symlink.
@@ -81,12 +83,17 @@ func newUpdateHarness(t *testing.T, tag, goos, goarch string) *updateHarness {
 		GOOS:         goos,
 		GOARCH:       goarch,
 		Getuid:       func() int { return 501 },
+		UserHomeDir:  func() (string, error) { return "/Users/tim", nil },
 		Version:      "v1.0.0",
 		Stdout:       &h.stdout,
 		Provenance:   fakeProvenance{},
 		RunCommand: func(_ context.Context, name string, args ...string) error {
 			h.commands = append(h.commands, strings.Join(append([]string{name}, args...), " "))
-			return h.restart
+			cmd := h.commands[len(h.commands)-1]
+			if h.restart != nil && strings.Contains(cmd, h.failOn) {
+				return h.restart
+			}
+			return nil
 		},
 	}
 	return h
@@ -115,7 +122,11 @@ func TestUpdateDarwin(t *testing.T) {
 	if got := h.binary(); got != "new binary" {
 		t.Errorf("binary = %q, want the new one behind the symlink", got)
 	}
-	if want := []string{"launchctl kickstart -k gui/501/io.github.arcorbis.action-runner-scaler"}; fmt.Sprint(h.commands) != fmt.Sprint(want) {
+	want := []string{
+		"launchctl bootout gui/501/io.github.arcorbis.action-runner-scaler",
+		"launchctl bootstrap gui/501 /Users/tim/Library/LaunchAgents/io.github.arcorbis.action-runner-scaler.plist",
+	}
+	if fmt.Sprint(h.commands) != fmt.Sprint(want) {
 		t.Errorf("commands = %v, want %v", h.commands, want)
 	}
 }
@@ -169,23 +180,61 @@ func TestUpdateAlreadyCurrent(t *testing.T) {
 	}
 }
 
-func TestUpdateRestartFailure(t *testing.T) {
+func TestUpdateBootoutFailure(t *testing.T) {
 	h := newUpdateHarness(t, "v1.1.0", "darwin", "arm64")
-	h.restart = errors.New("exit status 113")
+	h.restart, h.failOn = errors.New("exit status 113"), "bootout"
 	err := h.run()
 	if err == nil {
 		t.Fatal("restart failure ignored")
 	}
-	for _, want := range []string{"installed", "did not restart", "launchctl kickstart -k gui/501/io.github.arcorbis.action-runner-scaler", "exit status 113"} {
+	for _, want := range []string{
+		"installed", "did not restart", "exit status 113",
+		"launchctl bootout gui/501/io.github.arcorbis.action-runner-scaler",
+		"launchctl bootstrap gui/501 /Users/tim/Library/LaunchAgents/io.github.arcorbis.action-runner-scaler.plist",
+	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
+	}
+	if len(h.commands) != 1 {
+		t.Errorf("commands = %v, want only the bootout", h.commands)
 	}
 	if h.binary() != "new binary" {
 		t.Error("binary was not installed")
 	}
 	if got := h.stdout.String(); got != "updated v1.0.0 -> v1.1.0\n" {
 		t.Errorf("stdout = %q", got)
+	}
+}
+
+func TestUpdateBootstrapFailure(t *testing.T) {
+	h := newUpdateHarness(t, "v1.1.0", "darwin", "arm64")
+	h.restart, h.failOn = errors.New("exit status 5"), "bootstrap"
+	err := h.run()
+	if err == nil {
+		t.Fatal("restart failure ignored")
+	}
+	for _, want := range []string{"installed", "did not restart", "exit status 5", "launchctl bootstrap gui/501 /Users/tim/Library/LaunchAgents/io.github.arcorbis.action-runner-scaler.plist"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "bootout") {
+		t.Errorf("error %q names the bootout that succeeded", err)
+	}
+	if len(h.commands) != 2 {
+		t.Errorf("commands = %v, want both", h.commands)
+	}
+}
+
+func TestUpdateUnsupportedOS(t *testing.T) {
+	h := newUpdateHarness(t, "v1.1.0", "windows", "amd64")
+	err := h.run()
+	if err == nil || !strings.Contains(err.Error(), "did not restart") {
+		t.Fatalf("error = %v", err)
+	}
+	if len(h.commands) != 0 {
+		t.Errorf("commands = %v, want none", h.commands)
 	}
 }
 

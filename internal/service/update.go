@@ -84,15 +84,21 @@ func AssetName(goos, goarch string) string {
 	return "action-runner-scaler_" + goos + "_" + goarch
 }
 
-// RestartCommand returns the command that restarts the service of the platform.
-func RestartCommand(goos string, uid int) (string, []string, error) {
+// RestartCommands returns the commands that restart the service of the platform, in the order to run them.
+// Each command is its name followed by its arguments.
+// On macOS the agent is unloaded and loaded again: launchd keeps the code requirement of the binary it loaded and refuses a replaced binary on kickstart.
+func RestartCommands(goos string, uid int, home string) ([][]string, error) {
 	switch goos {
 	case "darwin":
-		return "launchctl", []string{"kickstart", "-k", fmt.Sprintf("gui/%d/%s", uid, LaunchAgentLabel)}, nil
+		domain := fmt.Sprintf("gui/%d", uid)
+		return [][]string{
+			{"launchctl", "bootout", domain + "/" + LaunchAgentLabel},
+			{"launchctl", "bootstrap", domain, LaunchAgentPath(home)},
+		}, nil
 	case "linux":
-		return "systemctl", []string{"--user", "restart", SystemdUnitName}, nil
+		return [][]string{{"systemctl", "--user", "restart", SystemdUnitName}}, nil
 	}
-	return "", nil, fmt.Errorf("unsupported operating system %q", goos)
+	return nil, fmt.Errorf("unsupported operating system %q", goos)
 }
 
 // Update installs the requested release over the target binary after it checked the checksum and the provenance.

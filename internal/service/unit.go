@@ -33,6 +33,11 @@ const (
 	SystemdUnitName = "action-runner-scaler.service"
 )
 
+// LaunchAgentPath returns the path of the launch agent plist under a home directory.
+func LaunchAgentPath(home string) string {
+	return filepath.Join(home, "Library", "LaunchAgents", LaunchAgentLabel+".plist")
+}
+
 // WriteUnit writes the user service unit and returns the command that loads it.
 func WriteUnit(options UnitOptions) (string, error) {
 	if !filepath.IsAbs(options.BinaryPath) {
@@ -48,7 +53,7 @@ func WriteUnit(options UnitOptions) (string, error) {
 	var unitPath, content, loadCommand, logDir string
 	switch options.OS {
 	case "darwin":
-		unitPath = filepath.Join(options.Home, "Library", "LaunchAgents", LaunchAgentLabel+".plist")
+		unitPath = LaunchAgentPath(options.Home)
 		logDir = filepath.Join(options.Home, "Library", "Logs", "action-runner-scaler")
 		content = launchAgent(options, logDir)
 		loadCommand = fmt.Sprintf("launchctl bootstrap gui/%d %s", options.UID, shellPath(unitPath))

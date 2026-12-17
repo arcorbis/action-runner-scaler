@@ -67,7 +67,7 @@ The command checks the release before it installs it:
 - The binary matches its line in the `SHA256SUMS` asset of the release.
 - The binary has a GitHub build provenance attestation that verifies against the Sigstore public-good trusted root. The attestation names the `release.yml` workflow of `arcorbis/action-runner-scaler` on `main` and the SLSA provenance predicate. The trusted root is fetched with TUF and cached under the user cache directory.
 
-A failed check installs nothing. The command writes the new binary next to the old one and renames it over the old one, so the old binary stays in place on any failure. The `--no-restart` flag skips the restart. The restart runs `launchctl kickstart -k gui/<uid>/io.github.arcorbis.action-runner-scaler` on macOS and `systemctl --user restart action-runner-scaler.service` on Linux.
+A failed check installs nothing. The command writes the new binary next to the old one and renames it over the old one, so the old binary stays in place on any failure. The `--no-restart` flag skips the restart. The restart runs `launchctl bootout gui/<uid>/io.github.arcorbis.action-runner-scaler`, then `launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/io.github.arcorbis.action-runner-scaler.plist` on macOS, and `systemctl --user restart action-runner-scaler.service` on Linux. On macOS the restart unloads and loads the launch agent again, because launchd keeps the code requirement of the binary it loaded and refuses a replaced binary on `kickstart`.
 
 A host without network access to the GitHub API installs the release binary over the old one by hand and runs the restart command above.
 

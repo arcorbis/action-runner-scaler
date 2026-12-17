@@ -358,16 +358,21 @@ func TestAssetName(t *testing.T) {
 	}
 }
 
-func TestRestartCommand(t *testing.T) {
-	name, args, err := service.RestartCommand("darwin", 501)
-	if err != nil || name != "launchctl" || strings.Join(args, " ") != "kickstart -k gui/501/io.github.arcorbis.action-runner-scaler" {
-		t.Errorf("darwin = %q %v %v", name, args, err)
+func TestRestartCommands(t *testing.T) {
+	got, err := service.RestartCommands("darwin", 501, "/Users/tim")
+	want := [][]string{
+		{"launchctl", "bootout", "gui/501/io.github.arcorbis.action-runner-scaler"},
+		{"launchctl", "bootstrap", "gui/501", "/Users/tim/Library/LaunchAgents/io.github.arcorbis.action-runner-scaler.plist"},
 	}
-	name, args, err = service.RestartCommand("linux", 501)
-	if err != nil || name != "systemctl" || strings.Join(args, " ") != "--user restart action-runner-scaler.service" {
-		t.Errorf("linux = %q %v %v", name, args, err)
+	if err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("darwin = %v %v, want %v", got, err, want)
 	}
-	if _, _, err = service.RestartCommand("windows", 0); err == nil {
+	got, err = service.RestartCommands("linux", 501, "/home/tim")
+	want = [][]string{{"systemctl", "--user", "restart", "action-runner-scaler.service"}}
+	if err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("linux = %v %v, want %v", got, err, want)
+	}
+	if _, err = service.RestartCommands("windows", 0, "/"); err == nil {
 		t.Error("windows accepted")
 	}
 }
