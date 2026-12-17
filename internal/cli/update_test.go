@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/root"
 
@@ -37,15 +38,45 @@ type updateHarness struct {
 	mu       sync.Mutex
 	paths    []string
 	commands []string
-	// failOn makes the command that contains it fail with restart.
-	failOn  string
-	restart error
+	runs     map[string]int
+	// results returns the error of the nth run of a command, counted from 1 per command string. Nil succeeds every run.
+	results func(command string, n int) error
+	// sleeps records the durations of the fake sleep. It fails after 100 calls, so a loop without a limit ends.
+	sleeps []time.Duration
+}
+
+// failOn makes every run of a command that contains substr fail with err.
+func (h *updateHarness) failOn(substr string, err error) {
+	h.results = func(command string, _ int) error {
+		if strings.Contains(command, substr) {
+			return err
+		}
+		return nil
+	}
+}
+
+// Commands of the darwin agent of user 501 and of the home directory of the harness.
+const (
+	agentPrint     = "launchctl print gui/501/io.github.arcorbis.action-runner-scaler"
+	agentBootout   = "launchctl bootout gui/501/io.github.arcorbis.action-runner-scaler"
+	errSleepLimit  = "sleep limit"
+	agentNotLoaded = "Could not find service"
+)
+
+// agentGoneAt makes the nth run of the print command fail: launchd no longer holds the agent from then on.
+func agentGoneAt(n int) func(string, int) error {
+	return func(command string, runs int) error {
+		if command == agentPrint && runs == n {
+			return errors.New(agentNotLoaded)
+		}
+		return nil
+	}
 }
 
 // newUpdateHarness serves the release tag with a new binary and installs an old binary under a symlink.
 func newUpdateHarness(t *testing.T, tag, goos, goarch string) *updateHarness {
 	t.Helper()
-	h := &updateHarness{t: t}
+	h := &updateHarness{t: t, runs: make(map[string]int)}
 	binary := []byte("new binary")
 	sum := sha256.Sum256(binary)
 	name := "action-runner-scaler_" + goos + "_" + goarch
@@ -100,10 +131,18 @@ func newUpdateHarness(t *testing.T, tag, goos, goarch string) *updateHarness {
 		Stdout:       &h.stdout,
 		Provenance:   fakeProvenance{},
 		RunCommand: func(_ context.Context, name string, args ...string) error {
-			h.commands = append(h.commands, strings.Join(append([]string{name}, args...), " "))
-			cmd := h.commands[len(h.commands)-1]
-			if h.restart != nil && strings.Contains(cmd, h.failOn) {
-				return h.restart
+			cmd := strings.Join(append([]string{name}, args...), " ")
+			h.commands = append(h.commands, cmd)
+			h.runs[cmd]++
+			if h.results != nil {
+				return h.results(cmd, h.runs[cmd])
+			}
+			return nil
+		},
+		Sleep: func(_ context.Context, d time.Duration) error {
+			h.sleeps = append(h.sleeps, d)
+			if len(h.sleeps) > 100 {
+				return errors.New(errSleepLimit)
 			}
 			return nil
 		},
@@ -125,6 +164,7 @@ func (h *updateHarness) binary() string {
 
 func TestUpdateDarwin(t *testing.T) {
 	h := newUpdateHarness(t, "v1.1.0", "darwin", "arm64")
+	h.results = agentGoneAt(2)
 	if err := h.run(); err != nil {
 		t.Fatal(err)
 	}
@@ -135,13 +175,111 @@ func TestUpdateDarwin(t *testing.T) {
 		t.Errorf("binary = %q, want the new one behind the symlink", got)
 	}
 	want := []string{
-		"launchctl print gui/501/io.github.arcorbis.action-runner-scaler",
-		"launchctl bootout gui/501/io.github.arcorbis.action-runner-scaler",
+		agentPrint,
+		agentBootout,
+		agentPrint,
 		"launchctl bootstrap gui/501 " + launchd.Path(h.home),
 	}
 	if fmt.Sprint(h.commands) != fmt.Sprint(want) {
 		t.Errorf("commands = %v, want %v", h.commands, want)
 	}
+}
+
+// TestUpdateDarwinWait covers the wait for launchd to unload the agent, then the bootstrap tries.
+// The check runs first, then bootout, then the polls, then the bootstrap runs. The word bootstrap stands for the bootstrap command.
+func TestUpdateDarwinWait(t *testing.T) {
+	const failed = "exit status 5"
+	bootstrapFails := func(n int) func(string, int) error {
+		return func(command string, runs int) error {
+			if strings.HasPrefix(command, "launchctl bootstrap") && runs <= n {
+				return errors.New(failed)
+			}
+			return agentGoneAt(2)(command, runs)
+		}
+	}
+	// run lists the check, the bootout, the polls and the tail.
+	run := func(polls int, tail ...string) []string {
+		return append(append([]string{agentPrint, agentBootout}, repeat(polls, agentPrint)...), tail...)
+	}
+	for _, tc := range []struct {
+		name    string
+		results func(string, int) error
+		want    []string
+		sleeps  []time.Duration
+		wantErr []string
+	}{
+		{
+			name:    "agent gone at once",
+			results: agentGoneAt(2),
+			want:    run(1, "bootstrap"),
+		},
+		{
+			name:    "agent gone on the third poll",
+			results: agentGoneAt(4),
+			want:    run(3, "bootstrap"),
+			sleeps:  repeat(2, 500*time.Millisecond),
+		},
+		{
+			name:    "agent never gone",
+			results: nil,
+			want:    run(21),
+			sleeps:  repeat(20, 500*time.Millisecond),
+			wantErr: []string{"installed", "did not restart", "did not unload within 10s", "bootstrap"},
+		},
+		{
+			name:    "bootstrap fails twice then works",
+			results: bootstrapFails(2),
+			want:    run(1, "bootstrap", "bootstrap", "bootstrap"),
+			sleeps:  repeat(2, 2*time.Second),
+		},
+		{
+			name:    "bootstrap always fails",
+			results: bootstrapFails(3),
+			want:    run(1, "bootstrap", "bootstrap", "bootstrap"),
+			sleeps:  repeat(2, 2*time.Second),
+			wantErr: []string{"installed", "did not restart", failed, "bootstrap"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newUpdateHarness(t, "v1.1.0", "darwin", "arm64")
+			h.results = tc.results
+			bootstrap := "launchctl bootstrap gui/501 " + launchd.Path(h.home)
+			want := make([]string, len(tc.want))
+			for i, command := range tc.want {
+				want[i] = command
+				if command == "bootstrap" {
+					want[i] = bootstrap
+				}
+			}
+			err := h.run()
+			if len(tc.wantErr) == 0 && err != nil {
+				t.Fatal(err)
+			}
+			for _, wantErr := range tc.wantErr {
+				if wantErr == "bootstrap" {
+					wantErr = bootstrap
+				}
+				if err == nil || !strings.Contains(err.Error(), wantErr) {
+					t.Errorf("error %v does not contain %q", err, wantErr)
+				}
+			}
+			if fmt.Sprint(h.commands) != fmt.Sprint(want) {
+				t.Errorf("commands = %v, want %v", h.commands, want)
+			}
+			if fmt.Sprint(h.sleeps) != fmt.Sprint(tc.sleeps) {
+				t.Errorf("sleeps = %v, want %v", h.sleeps, tc.sleeps)
+			}
+		})
+	}
+}
+
+// repeat returns n copies of v.
+func repeat[T any](n int, v T) []T {
+	out := make([]T, n)
+	for i := range out {
+		out[i] = v
+	}
+	return out
 }
 
 func TestUpdateLinux(t *testing.T) {
@@ -150,8 +288,8 @@ func TestUpdateLinux(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"systemctl --user cat action-runner-scaler.service", "systemctl --user restart action-runner-scaler.service"}
-	if fmt.Sprint(h.commands) != fmt.Sprint(want) {
-		t.Errorf("commands = %v, want %v", h.commands, want)
+	if fmt.Sprint(h.commands) != fmt.Sprint(want) || len(h.sleeps) != 0 {
+		t.Errorf("commands = %v, sleeps = %v, want %v and none", h.commands, h.sleeps, want)
 	}
 }
 
@@ -170,7 +308,7 @@ func TestUpdateNoRestart(t *testing.T) {
 
 func TestUpdateNoRestartSkipsChecks(t *testing.T) {
 	h := newUpdateHarness(t, "v1.1.0", "darwin", "arm64")
-	h.restart, h.failOn = errors.New("refused"), "launchctl"
+	h.failOn("launchctl", errors.New("refused"))
 	h.deps.Getuid = func() int { return 0 }
 	if err := os.Remove(launchd.Path(h.home)); err != nil {
 		t.Fatal(err)
@@ -205,7 +343,7 @@ func TestUpdateCheckCommandFailure(t *testing.T) {
 		{"linux", "amd64", "systemctl --user cat action-runner-scaler.service"},
 	} {
 		h := newUpdateHarness(t, "v1.1.0", tc.goos, tc.goarch)
-		h.restart, h.failOn = errors.New("exit status 113"), tc.command
+		h.failOn(tc.command, errors.New("exit status 113"))
 		err := h.run()
 		h.requireNothingInstalled(err, tc.command, "exit status 113")
 		if len(h.commands) != 1 {
@@ -268,7 +406,7 @@ func TestUpdateAlreadyCurrent(t *testing.T) {
 
 func TestUpdateBootoutFailure(t *testing.T) {
 	h := newUpdateHarness(t, "v1.1.0", "darwin", "arm64")
-	h.restart, h.failOn = errors.New("exit status 113"), "bootout"
+	h.failOn("bootout", errors.New("exit status 113"))
 	err := h.run()
 	if err == nil {
 		t.Fatal("restart failure ignored")
@@ -295,7 +433,12 @@ func TestUpdateBootoutFailure(t *testing.T) {
 
 func TestUpdateBootstrapFailure(t *testing.T) {
 	h := newUpdateHarness(t, "v1.1.0", "darwin", "arm64")
-	h.restart, h.failOn = errors.New("exit status 5"), "bootstrap"
+	h.results = func(command string, n int) error {
+		if strings.HasPrefix(command, "launchctl bootstrap") {
+			return errors.New("exit status 5")
+		}
+		return agentGoneAt(2)(command, n)
+	}
 	err := h.run()
 	if err == nil {
 		t.Fatal("restart failure ignored")
@@ -308,8 +451,8 @@ func TestUpdateBootstrapFailure(t *testing.T) {
 	if strings.Contains(err.Error(), "bootout") {
 		t.Errorf("error %q names the bootout that succeeded", err)
 	}
-	if len(h.commands) != 3 {
-		t.Errorf("commands = %v, want the check and both", h.commands)
+	if len(h.commands) != 6 || len(h.sleeps) != 2 {
+		t.Errorf("commands = %v, sleeps = %v, want the check, bootout, wait, and 3 bootstraps", h.commands, h.sleeps)
 	}
 }
 
