@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/credentials"
 	"github.com/arcorbis/action-runner-scaler/internal/github"
 	"github.com/arcorbis/action-runner-scaler/internal/logging"
+	"github.com/arcorbis/action-runner-scaler/internal/metrics"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/scaler"
@@ -39,13 +41,22 @@ type Podman interface {
 
 // Dependencies holds the constructors of everything outside the process, so that a test injects fakes.
 type Dependencies struct {
-	NewClient   func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error)
-	NewListener func(session github.Session, config listener.Config) (github.Listener, error)
-	NewPodman   func(path string, environment []string, logger *slog.Logger) (Podman, error)
-	// NewTart builds the runtime of the macos class from a configuration without Commands.
-	NewTart   func(config tart.Config, logger *slog.Logger) (runner.Runtime, error)
-	FetchKey  func(ctx context.Context, bwsPath string, token credentials.Token, secretID string) (credentials.Key, error)
-	LoadToken func(path string) (credentials.Token, error)
+	NewClient func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error)
+	// NewClientWithJWTProvider builds the client of a run with key_file, which signs through the provider.
+	NewClientWithJWTProvider func(config scaleset.ClientWithJWTProviderConfig, provider scaleset.JWTProvider) (github.Client, error)
+	NewListener              func(session github.Session, config listener.Config) (github.Listener, error)
+	// NewPodman builds the container runtime, which counts its failures in recorder.
+	NewPodman func(path string, environment []string, logger *slog.Logger, recorder podman.Recorder) (Podman, error)
+	// NewTart builds the runtime of the macos class from a configuration without Commands. It counts its failures in recorder.
+	NewTart func(config tart.Config, logger *slog.Logger, recorder tart.Recorder) (runner.Runtime, error)
+	// NewMetrics builds the registry of the metrics of a run whose configuration has a metrics object.
+	NewMetrics func(config metrics.Config) *metrics.Registry
+	// ListenMetrics opens the listener of the metrics endpoint.
+	ListenMetrics func(address string) (net.Listener, error)
+	FetchKey      func(ctx context.Context, bwsPath string, token credentials.Token, secretID string) (credentials.Key, error)
+	LoadToken     func(path string) (credentials.Token, error)
+	// ReadKeyFile reads the App key from the file of the key_file field.
+	ReadKeyFile func(path string) (credentials.Key, error)
 	// Executable returns the path of the current executable.
 	Executable func() (string, error)
 	// EvalSymlinks resolves the executable path.
@@ -81,28 +92,33 @@ type Dependencies struct {
 // DefaultDependencies returns the constructors that reach GitHub, Bitwarden, podman and the file system of the current user.
 func DefaultDependencies() Dependencies {
 	return Dependencies{
-		NewClient:   github.NewClient,
-		NewListener: github.NewListener,
-		NewPodman: func(path string, environment []string, logger *slog.Logger) (Podman, error) {
+		NewClient:                github.NewClient,
+		NewClientWithJWTProvider: github.NewClientWithJWTProvider,
+		NewListener:              github.NewListener,
+		NewPodman: func(path string, environment []string, logger *slog.Logger, recorder podman.Recorder) (Podman, error) {
 			runtime, err := podman.New(path, environment)
 			if err != nil {
 				return nil, err
 			}
 			runtime.Logger = logger
+			runtime.Metrics = recorder
 			return runtime, nil
 		},
-		NewTart:      newTart,
-		FetchKey:     credentials.FetchKey,
-		LoadToken:    credentials.LoadToken,
-		Executable:   os.Executable,
-		EvalSymlinks: filepath.EvalSymlinks,
-		UserHomeDir:  os.UserHomeDir,
-		LookupEnv:    os.LookupEnv,
-		Getpid:       os.Getpid,
-		GOOS:         runtime.GOOS,
-		GOARCH:       runtime.GOARCH,
-		HTTPClient:   &http.Client{Timeout: 10 * time.Minute},
-		APIBase:      "https://api.github.com",
+		NewTart:       newTart,
+		NewMetrics:    metrics.New,
+		ListenMetrics: metrics.Listen,
+		FetchKey:      credentials.FetchKey,
+		LoadToken:     credentials.LoadToken,
+		ReadKeyFile:   credentials.ReadKeyFile,
+		Executable:    os.Executable,
+		EvalSymlinks:  filepath.EvalSymlinks,
+		UserHomeDir:   os.UserHomeDir,
+		LookupEnv:     os.LookupEnv,
+		Getpid:        os.Getpid,
+		GOOS:          runtime.GOOS,
+		GOARCH:        runtime.GOARCH,
+		HTTPClient:    &http.Client{Timeout: 10 * time.Minute},
+		APIBase:       "https://api.github.com",
 		TrustedMaterial: func() (root.TrustedMaterial, error) {
 			cache, err := service.DefaultCacheDir()
 			if err != nil {
@@ -120,7 +136,7 @@ func DefaultDependencies() Dependencies {
 
 // newTart returns a tart runtime whose programs run with the home directory of the current user and nothing else
 // of the environment: tart keeps its VMs under that directory.
-func newTart(config tart.Config, logger *slog.Logger) (runner.Runtime, error) {
+func newTart(config tart.Config, logger *slog.Logger, recorder tart.Recorder) (runner.Runtime, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -131,6 +147,7 @@ func newTart(config tart.Config, logger *slog.Logger) (runner.Runtime, error) {
 		return nil, err
 	}
 	runtime.Logger = logger
+	runtime.Metrics = recorder
 	return runtime, nil
 }
 
@@ -180,8 +197,9 @@ func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer
 		if err != nil {
 			return err
 		}
-		logger := slog.New(logging.NewHandler(stderr, resource))
-		if err := run(ctx, path, deps, logger); err != nil {
+		level := new(slog.LevelVar)
+		logger := slog.New(logging.NewHandler(stderr, resource, level))
+		if err := run(ctx, path, deps, logger, level); err != nil {
 			logger.Log(context.WithoutCancel(ctx), logging.LevelFatal, "scaler failed", logging.Event(logging.EventScalerFailed), logging.Error(err))
 			return fmt.Errorf("%w: %w", ErrReported, err)
 		}

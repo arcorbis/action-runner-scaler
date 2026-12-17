@@ -41,6 +41,15 @@ func NewClient(config scaleset.ClientWithGitHubAppConfig) (Client, error) {
 	return sessionOpener{client}, nil
 }
 
+// NewClientWithJWTProvider returns the client of the scaleset library with the HTTP client of NewClient, signing its App JWTs through provider.
+func NewClientWithJWTProvider(config scaleset.ClientWithJWTProviderConfig, provider scaleset.JWTProvider) (Client, error) {
+	client, err := scaleset.NewClientWithJWTProvider(config, provider, scaleset.WithHTTPClient(NewHTTPClient(scaleset.HTTPClientConfig{})))
+	if err != nil {
+		return nil, err
+	}
+	return sessionOpener{client}, nil
+}
+
 // NewListener returns the listener of a message session.
 func NewListener(session Session, config listener.Config) (Listener, error) {
 	return listener.New(session, config)

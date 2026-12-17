@@ -32,6 +32,7 @@ type severity struct {
 }
 
 var severities = map[string]severity{
+	"DEBUG": {slog.LevelDebug, 5},
 	"INFO":  {slog.LevelInfo, 9},
 	"WARN":  {slog.LevelWarn, 13},
 	"ERROR": {slog.LevelError, 17},

@@ -25,6 +25,8 @@ type Commands interface {
 type Machine struct {
 	// Logger receives one record per machine start and stop, and per failure. Nil discards them.
 	Logger *slog.Logger
+	// Metrics counts each failure of the idle stop. Nil counts nothing.
+	Metrics Recorder
 
 	name      string
 	idleDelay time.Duration
@@ -160,31 +162,6 @@ func (m *Machine) ensure(ctx context.Context) error {
 	return nil
 }
 
-// Load reads the load average over one minute and the available memory of the machine. It reports false, without
-// an error, when the machine does not run: the read never starts it.
-func (m *Machine) Load(ctx context.Context) (runner.Load, bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	state, err := m.commands.Output(ctx, "machine", "inspect", "--format", "{{.State}}", m.name)
-	if err != nil {
-		return runner.Load{}, false, fmt.Errorf("inspect podman machine %s: %w", m.name, err)
-	}
-	if strings.TrimSpace(state) != runningState {
-		return runner.Load{}, false, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
-	defer cancel()
-	output, err := m.commands.Output(ctx, "machine", "ssh", m.name, "cat", loadAverageFile, memoryFile)
-	if err != nil {
-		return runner.Load{}, false, fmt.Errorf("read the load of podman machine %s: %w", m.name, err)
-	}
-	load, err := parseLoad(output)
-	if err != nil {
-		return runner.Load{}, false, fmt.Errorf("read the load of podman machine %s: %w", m.name, err)
-	}
-	return load, true, nil
-}
-
 // armTimer starts the idle timer. The caller holds mu.
 func (m *Machine) armTimer() {
 	m.cancelTimer()
@@ -216,6 +193,7 @@ func (m *Machine) expire(generation uint64) {
 	foreign, err := m.commands.Output(context.Background(), "ps", "--quiet")
 	if err != nil {
 		m.logger().Error("list podman containers failed, machine kept", m.attributes(logging.EventMachineListFailed, logging.Error(err))...)
+		recorderOr(m.Metrics).PodmanError(err)
 		return
 	}
 	if strings.TrimSpace(foreign) != "" {
@@ -225,6 +203,7 @@ func (m *Machine) expire(generation uint64) {
 	// A shutdown never interrupts the stop: the machine would stay up for nothing.
 	if _, err := m.commands.Output(context.Background(), "machine", "stop", m.name); err != nil {
 		m.logger().Error("stop podman machine failed", m.attributes(logging.EventMachineStopFailed, logging.Error(err))...)
+		recorderOr(m.Metrics).PodmanError(err)
 		return
 	}
 	m.logger().Info("podman machine stopped", m.attributes(logging.EventMachineStopped)...)

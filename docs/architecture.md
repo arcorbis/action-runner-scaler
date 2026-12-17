@@ -12,6 +12,7 @@ flowchart LR
     config["Configuration file"]
     podman["Podman<br/>machine and containers<br/>small, medium, large"]
     tart["tart<br/>macOS VMs<br/>macos"]
+    collector["Metrics collector"]
   end
 
   subgraph platforms["Platforms"]
@@ -30,19 +31,21 @@ flowchart LR
   podman -- "pulls the pinned image" --> registry
   podman -- "runner takes one job" --> github
   tart -- "runner takes one job" --> github
+  collector -- "GET /metrics" --> scaler
 
   classDef infraNode fill:#FFE9DB,stroke:#FF6B1A,color:#14233D
   classDef platformNode fill:#E3E8F1,stroke:#14233D,color:#14233D
   classDef fileNode fill:#F8EDD3,stroke:#B98A3C,color:#14233D
-  class scaler,podman,tart infraNode
+  class scaler,podman,tart,collector infraNode
   class config,token fileNode
   class github,bitwarden,registry platformNode
   style host fill:#FF6B1A1A,stroke:#FF6B1A
   style platforms fill:#14233D1A,stroke:#14233D
 ```
 
-- The configuration file holds identifiers and paths. The bootstrap token opens Bitwarden, which holds the private key of the GitHub App.
+- The configuration file holds identifiers and paths. The bootstrap token opens Bitwarden, which holds the private key of the GitHub App. With `key_file`, the scaler reads the file again each time it asks GitHub for a new installation token. A bad file after a good read keeps the last good key and logs one warning.
 - Each class has its own scale set, named after the host and the class, and its own listener goroutine. An error in one class stops every class.
+- With a `metrics` object in the configuration, `run` serves Prometheus metrics on the address it names. A collector on the same host scrapes them.
 
 ## A job, from waiting to done
 
@@ -90,6 +93,7 @@ flowchart TB
   cli --> service
   cli --> logging
   cli --> runner
+  cli --> metrics
   config --> credentials
   config --> runner
   github --> scaler
@@ -101,20 +105,22 @@ flowchart TB
   tart --> logging
   scaler --> runner
   scaler --> logging
+  metrics --> runner
+  metrics --> logging
 
   classDef entryNode fill:#F8EDD3,stroke:#B98A3C,color:#14233D
   classDef coreNode fill:#FFE9DB,stroke:#FF6B1A,color:#14233D
   classDef edgeNode fill:#E3E8F1,stroke:#14233D,color:#14233D
   class main,cli entryNode
   class scaler,runner,config,logging coreNode
-  class github,podman,tart,credentials,service edgeNode
+  class github,podman,tart,credentials,service,metrics edgeNode
 ```
 
 | Package | Role |
 |---|---|
 | `cli` | Commands `run`, `install`, `update` and `version` |
 | `config` | The configuration file of a host |
-| `credentials` | The bootstrap token, then the App key from Bitwarden |
+| `credentials` | The App key from a file, or the bootstrap token then the App key from Bitwarden |
 | `github` | Client, scale sets, message sessions, listeners and runner registrations |
 | `scaler` | One runner per assigned job, idle stop, early-exit pause |
 | `runner` | Size classes, unique names, the pool of places and the runtime interface |
@@ -122,5 +128,6 @@ flowchart TB
 | `tart` | Disposable macOS VMs |
 | `service` | The launchd or systemd user unit and the verified update |
 | `logging` | JSON lines in the OpenTelemetry log data model |
+| `metrics` | The Prometheus registry and its `/metrics` endpoint |
 
 Each package with fakes has a `<package>test` package beside it for the tests of other packages.

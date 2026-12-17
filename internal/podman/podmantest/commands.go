@@ -15,7 +15,7 @@ const (
 
 // Commands is a podman whose machine has a state. It records every call as its joined arguments.
 // `machine inspect` reports State, `machine start` sets it to Running, `machine stop` to Stopped, and `ps --quiet` returns PS.
-// Any other call returns the output of Outputs and the error of Errs for its joined arguments.
+// Any other call returns no output and no error.
 // Set the exported fields before the first call.
 type Commands struct {
 	State      string
@@ -24,8 +24,6 @@ type Commands struct {
 	StopErr    error
 	PS         string
 	PSErr      error
-	Errs       map[string]error
-	Outputs    map[string]string
 	// Gate, when not nil, holds every machine start until it is closed.
 	Gate chan struct{}
 
@@ -40,7 +38,6 @@ func (f *Commands) Output(_ context.Context, arguments ...string) (string, error
 	f.calls = append(f.calls, call)
 	state, gate := f.State, f.Gate
 	inspectErr, startErr, stopErr, ps, psErr := f.InspectErr, f.StartErr, f.StopErr, f.PS, f.PSErr
-	err, output := f.Errs[call], f.Outputs[call]
 	f.mu.Unlock()
 	switch {
 	case slices.Equal(arguments[:min(2, len(arguments))], []string{"machine", "inspect"}):
@@ -63,7 +60,7 @@ func (f *Commands) Output(_ context.Context, arguments ...string) (string, error
 	case call == "ps --quiet":
 		return ps, psErr
 	}
-	return output, err
+	return "", nil
 }
 
 // CurrentState returns the state of the machine.

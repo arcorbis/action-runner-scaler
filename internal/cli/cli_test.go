@@ -26,6 +26,8 @@ import (
 	"github.com/arcorbis/action-runner-scaler/internal/github"
 	"github.com/arcorbis/action-runner-scaler/internal/github/githubtest"
 	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
+	"github.com/arcorbis/action-runner-scaler/internal/metrics"
+	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
@@ -309,6 +311,10 @@ type harness struct {
 	fetchErr    error
 	fetchCall   atomic.Int64
 	clientNew   atomic.Int64
+	// jwtNew counts the clients built with a JWT provider; jwtConfig and jwtProvider hold the last call.
+	jwtNew      atomic.Int64
+	jwtConfig   scaleset.ClientWithJWTProviderConfig
+	jwtProvider scaleset.JWTProvider
 	mu          sync.Mutex
 	deps        cli.Dependencies
 	stdout      bytes.Buffer
@@ -331,6 +337,11 @@ func newHarness(key credentials.Key) *harness {
 			h.client.config = config
 			return h.client, nil
 		},
+		NewClientWithJWTProvider: func(config scaleset.ClientWithJWTProviderConfig, provider scaleset.JWTProvider) (github.Client, error) {
+			h.jwtNew.Add(1)
+			h.jwtConfig, h.jwtProvider = config, provider
+			return h.client, nil
+		},
 		NewListener: func(session github.Session, config listener.Config) (github.Listener, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -345,11 +356,11 @@ func newHarness(key credentials.Key) *harness {
 			h.listeners[config.ScaleSetID] = l
 			return l, nil
 		},
-		NewPodman: func(path string, environment []string, _ *slog.Logger) (cli.Podman, error) {
+		NewPodman: func(path string, environment []string, _ *slog.Logger, _ podman.Recorder) (cli.Podman, error) {
 			h.podman.path, h.podman.env = path, environment
 			return h.podman, nil
 		},
-		NewTart: func(config tart.Config, _ *slog.Logger) (runner.Runtime, error) {
+		NewTart: func(config tart.Config, _ *slog.Logger, _ tart.Recorder) (runner.Runtime, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			h.tartConfigs = append(h.tartConfigs, config)
@@ -360,7 +371,8 @@ func newHarness(key credentials.Key) *harness {
 			h.token = token.Reveal()
 			return h.key, h.fetchErr
 		},
-		LoadToken: credentials.LoadToken,
+		LoadToken:   credentials.LoadToken,
+		ReadKeyFile: credentials.ReadKeyFile,
 		LookupEnv: func(name string) (string, bool) {
 			value, ok := h.environment[name]
 			return value, ok
@@ -702,6 +714,107 @@ func TestClientFailure(t *testing.T) {
 	err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "invented client failure") {
 		t.Fatalf("Run = %v", err)
+	}
+}
+
+// writeKeyFileConfig writes the configuration of writeConfig with key_file in place of bitwarden and the token.
+func writeKeyFileConfig(t *testing.T, keyPath string) string {
+	t.Helper()
+	path := writeConfig(t, "", map[string]int{"small": 1}, "")
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree map[string]any
+	if err := json.Unmarshal(content, &tree); err != nil {
+		t.Fatal(err)
+	}
+	delete(tree, "bitwarden")
+	delete(tree, "bootstrap_token_path")
+	tree["key_file"] = keyPath
+	if content, err = json.Marshal(tree); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func writeKey(t *testing.T, mode os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "app-key.pem")
+	if err := os.WriteFile(path, []byte(keyPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// noBitwarden fails the test when the run reaches the token or bws.
+func noBitwarden(t *testing.T, h *harness) {
+	t.Helper()
+	h.deps.LoadToken = func(string) (credentials.Token, error) {
+		t.Error("the run loaded the bootstrap token")
+		return credentials.Token{}, errors.New("unexpected")
+	}
+}
+
+func TestRunWithKeyFileBuildsTheClientWithAJWTProviderAndNeverStartsBws(t *testing.T) {
+	h := newHarness(credentials.Key{})
+	noBitwarden(t, h)
+	h.deps.NewClientWithJWTProvider = func(config scaleset.ClientWithJWTProviderConfig, provider scaleset.JWTProvider) (github.Client, error) {
+		h.jwtNew.Add(1)
+		h.jwtConfig, h.jwtProvider = config, provider
+		return nil, errors.New("invented client failure")
+	}
+	path := writeKeyFileConfig(t, writeKey(t, 0o600))
+	err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "invented client failure") {
+		t.Fatalf("Run = %v", err)
+	}
+	if h.jwtNew.Load() != 1 || h.clientNew.Load() != 0 {
+		t.Errorf("NewClientWithJWTProvider called %d times and NewClient %d times, want 1 and 0", h.jwtNew.Load(), h.clientNew.Load())
+	}
+	if h.jwtProvider == nil {
+		t.Error("the client received no JWT provider")
+	}
+	if h.jwtConfig.InstallationID == 0 || h.jwtConfig.GitHubConfigURL == "" || h.jwtConfig.SystemInfo.System != "action-runner-scaler" {
+		t.Errorf("the client received the configuration %+v", h.jwtConfig)
+	}
+	if h.fetchCall.Load() != 0 {
+		t.Error("the run started bws")
+	}
+}
+
+func TestRunWithBitwardenBuildsTheClientWithTheKey(t *testing.T) {
+	h := newHarness(credentials.Key{})
+	h.deps.NewClient = func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error) {
+		h.clientNew.Add(1)
+		return nil, errors.New("invented client failure")
+	}
+	path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+	if err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{}); err == nil {
+		t.Fatal("Run succeeded")
+	}
+	if h.clientNew.Load() != 1 || h.jwtNew.Load() != 0 {
+		t.Errorf("NewClient called %d times and NewClientWithJWTProvider %d times, want 1 and 0", h.clientNew.Load(), h.jwtNew.Load())
+	}
+}
+
+func TestRunWithAKeyFileOpenToOthersStopsBeforeGitHub(t *testing.T) {
+	h := newHarness(credentials.Key{})
+	noBitwarden(t, h)
+	keyPath := writeKey(t, 0o644)
+	path := writeKeyFileConfig(t, keyPath)
+	err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), keyPath) || strings.Contains(err.Error(), keyBody) {
+		t.Fatalf("Run = %v, want an error naming the file without its content", err)
+	}
+	if h.clientNew.Load() != 0 || h.fetchCall.Load() != 0 {
+		t.Error("the run reached GitHub or bws")
 	}
 }
 
@@ -1120,15 +1233,16 @@ func TestTheDefaultTartRunsItsProgramsWithTheHomeDirectoryAlone(t *testing.T) {
 	t.Setenv("HOME", filepath.Join(directory, "canaryhome"))
 	t.Setenv("CANARY_VARIABLE", "inherited")
 	logger := slog.New(slog.DiscardHandler)
+	registry := metrics.New(metrics.Config{})
 	runtime, err := cli.DefaultDependencies().NewTart(tart.Config{
 		TartPath: program, SSHPath: "/opt/invented/ssh", Image: "invented-runner-macos", GuestUser: "runner",
 		SSHKeyPath: "/opt/invented/runner-key", Host: hostLabel, BootTimeout: 2 * time.Minute,
-	}, logger)
+	}, logger, registry)
 	if err != nil {
 		t.Fatalf("NewTart: %v", err)
 	}
-	if vms, ok := runtime.(*tart.Runtime); !ok || vms.Logger != logger {
-		t.Errorf("NewTart = %T, want a tart runtime that logs to the run's logger", runtime)
+	if vms, ok := runtime.(*tart.Runtime); !ok || vms.Logger != logger || vms.Metrics != tart.Recorder(registry) {
+		t.Errorf("NewTart = %T, want a tart runtime that logs to the run's logger and counts on its registry", runtime)
 	}
 	names, err := runtime.List(context.Background(), "macos")
 	if err != nil {

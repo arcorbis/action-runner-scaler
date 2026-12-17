@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,7 +39,9 @@ const validFile = `{
     "image": "example-runner-macos-1.0",
     "guest_user": "runner",
     "boot_timeout": "2m"
-  }
+  },
+  "log_level": "WARN",
+  "metrics": {"listen": "127.0.0.1:9464"}
 }`
 
 // document returns the valid file as a generic tree.
@@ -101,7 +104,7 @@ func TestLoadReadsEveryField(t *testing.T) {
 		Image:              "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		Classes:            map[runner.ClassName]int{"small": 4, "large": 1},
 		GitHubApp:          config.GitHubApp{ClientID: "Iv1.0123456789abcdef", InstallationID: 4242},
-		Bitwarden:          config.Bitwarden{SecretID: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", BwsPath: "/opt/example/bin/bws"},
+		Bitwarden:          &config.Bitwarden{SecretID: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", BwsPath: "/opt/example/bin/bws"},
 		BootstrapTokenPath: "/etc/example/bootstrap-token",
 		Podman: config.Podman{
 			Path:             "/opt/example/bin/podman",
@@ -119,6 +122,8 @@ func TestLoadReadsEveryField(t *testing.T) {
 			GuestUser:   "runner",
 			BootTimeout: 2 * time.Minute,
 		},
+		LogLevel: slog.LevelWarn,
+		Metrics:  &config.Metrics{Listen: "127.0.0.1:9464"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Load = %+v, want %+v", got, want)
@@ -163,6 +168,111 @@ func TestLoadWithoutMacOSHasNoMacOSBackend(t *testing.T) {
 	}
 }
 
+func TestLoadWithoutMetricsServesNoMetrics(t *testing.T) {
+	tree := document(t)
+	delete(tree, "metrics")
+	got, err := loadString(t, encode(t, tree))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Metrics != nil {
+		t.Fatalf("Metrics = %+v, want none", got.Metrics)
+	}
+}
+
+func TestLoadWithoutALogLevelLogsFromInfo(t *testing.T) {
+	tree := document(t)
+	delete(tree, "log_level")
+	got, err := loadString(t, encode(t, tree))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.LogLevel != slog.LevelInfo {
+		t.Fatalf("LogLevel = %s, want INFO", got.LogLevel)
+	}
+}
+
+func TestLoadReadsEachLogLevel(t *testing.T) {
+	for text, want := range map[string]slog.Level{"DEBUG": slog.LevelDebug, "INFO": slog.LevelInfo, "WARN": slog.LevelWarn, "ERROR": slog.LevelError} {
+		tree := document(t)
+		tree["log_level"] = text
+		got, err := loadString(t, encode(t, tree))
+		if err != nil {
+			t.Fatalf("Load with log_level %s: %v", text, err)
+		}
+		if got.LogLevel != want {
+			t.Errorf("LogLevel of %s = %s, want %s", text, got.LogLevel, want)
+		}
+	}
+}
+
+func TestLoadAcceptsEachListenAddress(t *testing.T) {
+	for _, address := range []string{"127.0.0.1:1", "0.0.0.0:65535", "[::1]:9464", "localhost:9464"} {
+		tree := document(t)
+		tree["metrics"] = map[string]any{"listen": address}
+		got, err := loadString(t, encode(t, tree))
+		if err != nil {
+			t.Errorf("Load with metrics.listen %s: %v", address, err)
+			continue
+		}
+		if got.Metrics == nil || got.Metrics.Listen != address {
+			t.Errorf("Metrics = %+v, want the address %s", got.Metrics, address)
+		}
+	}
+}
+
+func TestLoadRefusesABadListenAddressWithoutWritingIt(t *testing.T) {
+	cases := map[string]any{
+		"no port":          "127.0.0.1",
+		"empty port":       "127.0.0.1:",
+		"port zero":        "127.0.0.1:0",
+		"port too high":    "127.0.0.1:65536",
+		"negative port":    "127.0.0.1:-1",
+		"named port":       "127.0.0.1:http",
+		"signed port":      "127.0.0.1:+9464",
+		"no host":          ":9464",
+		"empty":            "",
+		"two colons":       "127.0.0.1:94:64",
+		"not a string":     9464,
+		"missing":          nil,
+		"a path":           "/run/metrics.sock",
+		"unbracketed IPv6": "::1:9464",
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			tree := document(t)
+			metrics := map[string]any{}
+			if value != nil {
+				metrics["listen"] = value
+			}
+			tree["metrics"] = metrics
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), "listen") {
+				t.Fatalf("Load error = %v, want one naming metrics.listen", err)
+			}
+			// The file path comes first and may hold any digit.
+			_, detail, _ := strings.Cut(err.Error(), "config.json")
+			if text, ok := value.(string); ok && text != "" {
+				for _, part := range strings.Split(text, ":") {
+					if len(part) > 1 && strings.Contains(detail, part) {
+						t.Errorf("Load error %q holds %q of the address", err, part)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestLoadRefusesAnUnknownLogLevel(t *testing.T) {
+	for _, value := range []any{"debug", "TRACE", "INFO+2", "FATAL", "", 4} {
+		tree := document(t)
+		tree["log_level"] = value
+		if _, err := loadString(t, encode(t, tree)); err == nil || !strings.Contains(err.Error(), "log_level") {
+			t.Errorf("Load error with log_level %v = %v, want one naming log_level", value, err)
+		}
+	}
+}
+
 func TestLoadAcceptsTheBoundsOfTheMacOSBackend(t *testing.T) {
 	for _, c := range []struct {
 		field string
@@ -180,7 +290,7 @@ func TestLoadAcceptsTheBoundsOfTheMacOSBackend(t *testing.T) {
 }
 
 func TestLoadRefusesUnknownFields(t *testing.T) {
-	for _, path := range []string{"extra", "github_app.extra", "bitwarden.extra", "podman.extra", "macos.extra"} {
+	for _, path := range []string{"extra", "github_app.extra", "bitwarden.extra", "podman.extra", "macos.extra", "metrics.extra"} {
 		t.Run(path, func(t *testing.T) {
 			tree := document(t)
 			object, key := at(t, tree, path)
@@ -459,5 +569,77 @@ func TestREADMEExampleLoads(t *testing.T) {
 	}
 	if _, err := loadString(t, example); err != nil {
 		t.Fatalf("Load of the README example: %v", err)
+	}
+}
+
+// keyFileDocument is the valid file with key_file in place of bitwarden and bootstrap_token_path.
+func keyFileDocument(t *testing.T) map[string]any {
+	t.Helper()
+	tree := document(t)
+	delete(tree, "bitwarden")
+	delete(tree, "bootstrap_token_path")
+	tree["key_file"] = "/var/lib/example/app-key.pem"
+	return tree
+}
+
+func TestLoadReadsTheKeyFileSource(t *testing.T) {
+	got, err := loadString(t, encode(t, keyFileDocument(t)))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.KeyFile != "/var/lib/example/app-key.pem" {
+		t.Errorf("KeyFile = %q, want the path of the file", got.KeyFile)
+	}
+	if got.Bitwarden != nil || got.BootstrapTokenPath != "" {
+		t.Errorf("Bitwarden = %+v, BootstrapTokenPath = %q, want none", got.Bitwarden, got.BootstrapTokenPath)
+	}
+}
+
+func TestLoadReadsTheBitwardenSource(t *testing.T) {
+	got, err := loadString(t, validFile)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.KeyFile != "" || got.Bitwarden == nil {
+		t.Errorf("KeyFile = %q, Bitwarden = %v, want the Bitwarden source alone", got.KeyFile, got.Bitwarden)
+	}
+}
+
+func TestLoadRefusesBothSourcesOrNone(t *testing.T) {
+	both := document(t)
+	both["key_file"] = "/var/lib/example/app-key.pem"
+	// Without the token path, only the pair of sources is wrong.
+	delete(both, "bootstrap_token_path")
+	neither := keyFileDocument(t)
+	delete(neither, "key_file")
+	for name, tree := range map[string]map[string]any{"both": both, "neither": neither} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), "bitwarden") || !strings.Contains(err.Error(), "key_file") {
+				t.Fatalf("Load error = %v, want one naming bitwarden and key_file", err)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesAnInvalidKeyFile(t *testing.T) {
+	for name, value := range map[string]any{"relative": "keys/app.pem", "empty": "", "not a string": 3} {
+		t.Run(name, func(t *testing.T) {
+			tree := keyFileDocument(t)
+			tree["key_file"] = value
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), "key_file") {
+				t.Fatalf("Load error = %v, want one naming key_file", err)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesABootstrapTokenPathWithKeyFile(t *testing.T) {
+	tree := keyFileDocument(t)
+	tree["bootstrap_token_path"] = "/etc/example/bootstrap-token"
+	_, err := loadString(t, encode(t, tree))
+	if err == nil || !strings.Contains(err.Error(), "bootstrap_token_path") {
+		t.Fatalf("Load error = %v, want one naming bootstrap_token_path", err)
 	}
 }

@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,7 +37,14 @@ const (
 	maxMacOSRunners = 2
 	minBootTimeout  = 30 * time.Second
 	maxBootTimeout  = 10 * time.Minute
+	maxPort         = 65535
 )
+
+// portPattern is a port number in decimal digits, without a sign.
+var portPattern = regexp.MustCompile(`^[0-9]+$`)
+
+// logLevels maps each value of log_level to its level.
+var logLevels = map[string]slog.Level{"DEBUG": slog.LevelDebug, "INFO": slog.LevelInfo, "WARN": slog.LevelWarn, "ERROR": slog.LevelError}
 
 // Config describes one host. It holds identifiers and paths, never a secret.
 type Config struct {
@@ -46,15 +56,29 @@ type Config struct {
 	// Image is the runner image, pinned by tag and digest.
 	Image string
 	// Classes maps a size class to the maximum number of runners at once.
-	Classes            map[runner.ClassName]int
-	GitHubApp          GitHubApp
-	Bitwarden          Bitwarden
+	Classes   map[runner.ClassName]int
+	GitHubApp GitHubApp
+	// Bitwarden is the source of the App key, or nil with KeyFile.
+	Bitwarden *Bitwarden
+	// BootstrapTokenPath opens Bitwarden. Empty with KeyFile.
 	BootstrapTokenPath string
-	Podman             Podman
+	// KeyFile is the absolute path of the App key, or empty with Bitwarden.
+	KeyFile string
+	Podman  Podman
 	// RunnerIdleDelay is how long a runner waits for a job before it exits.
 	RunnerIdleDelay time.Duration
 	// MacOS is the macOS VM backend. Nil when the host has none.
 	MacOS *MacOS
+	// LogLevel is the lowest level of a log line. INFO when the file sets none.
+	LogLevel slog.Level
+	// Metrics is the Prometheus endpoint. Nil when the host serves none.
+	Metrics *Metrics
+}
+
+// Metrics describes the HTTP endpoint that serves the metrics to Prometheus.
+type Metrics struct {
+	// Listen is the `<host>:<port>` address the endpoint listens on.
+	Listen string
 }
 
 // MacOS describes the backend that runs each runner of the macos class in a disposable tart VM.
@@ -106,9 +130,16 @@ type file struct {
 	GitHubApp          *fileGitHubApp `json:"github_app"`
 	Bitwarden          *fileBitwarden `json:"bitwarden"`
 	BootstrapTokenPath *string        `json:"bootstrap_token_path"`
+	KeyFile            *string        `json:"key_file"`
 	Podman             *filePodman    `json:"podman"`
 	RunnerIdleDelay    *string        `json:"runner_idle_delay"`
 	MacOS              *fileMacOS     `json:"macos"`
+	LogLevel           *string        `json:"log_level"`
+	Metrics            *fileMetrics   `json:"metrics"`
+}
+
+type fileMetrics struct {
+	Listen *string `json:"listen"`
 }
 
 type fileGitHubApp struct {
@@ -195,10 +226,7 @@ func (f file) validate() (Config, error) {
 	if config.GitHubApp, err = f.GitHubApp.validate(); err != nil {
 		return Config{}, err
 	}
-	if config.Bitwarden, err = f.Bitwarden.validate(); err != nil {
-		return Config{}, err
-	}
-	if config.BootstrapTokenPath, err = requiredPath("bootstrap_token_path", f.BootstrapTokenPath); err != nil {
+	if err = f.validateKeySource(&config); err != nil {
 		return Config{}, err
 	}
 	if config.Podman, err = f.Podman.validate(); err != nil {
@@ -210,7 +238,68 @@ func (f file) validate() (Config, error) {
 	if config.MacOS, err = f.MacOS.validate(); err != nil {
 		return Config{}, err
 	}
+	if config.LogLevel, err = checkLogLevel(f.LogLevel); err != nil {
+		return Config{}, err
+	}
+	if config.Metrics, err = f.Metrics.validate(); err != nil {
+		return Config{}, err
+	}
 	return config, nil
+}
+
+// validateKeySource sets the source of the App key: exactly one of bitwarden and key_file.
+// bootstrap_token_path goes with bitwarden alone.
+func (f file) validateKeySource(config *Config) error {
+	var err error
+	switch {
+	case f.Bitwarden != nil && f.KeyFile != nil:
+		return errors.New("bitwarden and key_file are both set, want exactly one")
+	case f.KeyFile != nil:
+		if f.BootstrapTokenPath != nil {
+			return errors.New("bootstrap_token_path is set with key_file, want it with bitwarden alone")
+		}
+		config.KeyFile, err = requiredPath("key_file", f.KeyFile)
+		return err
+	case f.Bitwarden != nil:
+		if config.Bitwarden, err = f.Bitwarden.validate(); err != nil {
+			return err
+		}
+		config.BootstrapTokenPath, err = requiredPath("bootstrap_token_path", f.BootstrapTokenPath)
+		return err
+	}
+	return errors.New("bitwarden and key_file are both missing, want exactly one")
+}
+
+// checkLogLevel returns INFO for an absent log_level.
+func checkLogLevel(value *string) (slog.Level, error) {
+	if value == nil {
+		return slog.LevelInfo, nil
+	}
+	level, ok := logLevels[*value]
+	if !ok {
+		return 0, fmt.Errorf("log_level %q is none of DEBUG, INFO, WARN and ERROR", *value)
+	}
+	return level, nil
+}
+
+// validate returns nil for an absent metrics object. Its errors never hold the address.
+func (m *fileMetrics) validate() (*Metrics, error) {
+	if m == nil {
+		return nil, nil
+	}
+	listen, err := required("metrics.listen", m.Listen)
+	if err != nil {
+		return nil, err
+	}
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil || host == "" {
+		return nil, errors.New("metrics.listen is not <host>:<port>")
+	}
+	number, err := strconv.Atoi(port)
+	if !portPattern.MatchString(port) || err != nil || number < 1 || number > maxPort {
+		return nil, fmt.Errorf("metrics.listen has a port outside 1 to %d", maxPort)
+	}
+	return &Metrics{Listen: listen}, nil
 }
 
 // validate returns nil for an absent macos object.
@@ -271,22 +360,19 @@ func (g *fileGitHubApp) validate() (GitHubApp, error) {
 	return GitHubApp{ClientID: clientID, InstallationID: *g.InstallationID}, nil
 }
 
-func (b *fileBitwarden) validate() (Bitwarden, error) {
-	if b == nil {
-		return Bitwarden{}, errors.New("bitwarden is missing")
-	}
+func (b *fileBitwarden) validate() (*Bitwarden, error) {
 	secretID, err := required("bitwarden.secret_id", b.SecretID)
 	if err != nil {
-		return Bitwarden{}, err
+		return nil, err
 	}
 	if err := credentials.ValidateSecretID(secretID); err != nil {
-		return Bitwarden{}, fmt.Errorf("bitwarden.secret_id: %w", err)
+		return nil, fmt.Errorf("bitwarden.secret_id: %w", err)
 	}
 	bwsPath, err := requiredPath("bitwarden.bws_path", b.BwsPath)
 	if err != nil {
-		return Bitwarden{}, err
+		return nil, err
 	}
-	return Bitwarden{SecretID: secretID, BwsPath: bwsPath}, nil
+	return &Bitwarden{SecretID: secretID, BwsPath: bwsPath}, nil
 }
 
 func (p *filePodman) validate() (Podman, error) {

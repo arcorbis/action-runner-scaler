@@ -38,6 +38,8 @@ type Config struct {
 type Runtime struct {
 	// Logger receives one record per runner end and per failed removal. Nil discards them.
 	Logger *slog.Logger
+	// Metrics counts each non-zero end of a session and each failed removal. Nil counts nothing.
+	Metrics Recorder
 
 	config Config
 }
@@ -94,6 +96,7 @@ func (r *Runtime) Run(ctx context.Context, request runner.Request) (<-chan struc
 		level := slog.LevelInfo
 		if code != 0 {
 			level = slog.LevelWarn
+			r.metrics().NonZeroExit(request.Class.Name)
 		}
 		r.logger().Log(context.Background(), level, "runner vm exited", logging.Event(logging.EventRunnerVMExited),
 			slog.String(logging.AttributeRunnerID, runner.ID(name)), slog.Int(logging.AttributeExitCode, code))
@@ -102,6 +105,7 @@ func (r *Runtime) Run(ctx context.Context, request runner.Request) (<-chan struc
 		if err := r.Stop(removeCtx, name); err != nil {
 			r.logger().Error("runner vm not removed", logging.Event(logging.EventRunnerVMRemoveFailed),
 				slog.String(logging.AttributeRunnerID, runner.ID(name)), logging.Error(err))
+			r.metrics().TartError(err)
 		}
 		close(exited)
 	}()

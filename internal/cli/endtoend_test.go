@@ -200,25 +200,9 @@ func (c scriptedClient) MessageSessionClient(context.Context, int, string) (gith
 func recordingPodman(started chan<- string) *fakePodman {
 	return &fakePodman{
 		Runtime:  &runnertest.Runtime{OnRun: func(request runner.Request) { started <- request.Name }},
-		Commands: &podmantest.Commands{State: podmantest.Stopped, Outputs: map[string]string{loadRead: "0.50 0.40 0.30 1/90 77\nMemAvailable:    2097152 kB\n"}},
+		Commands: &podmantest.Commands{State: podmantest.Stopped},
 		Repairer: &scalertest.Repairer{},
 	}
-}
-
-// loadRead is the command that reads the load of the podman machine for a summary.
-const loadRead = "machine ssh " + machineName + " cat /proc/loadavg /proc/meminfo"
-
-// withoutLoadReads returns the podman commands without the load reads of the summaries and the inspect before each.
-func withoutLoadReads(commands []string) []string {
-	var kept []string
-	for _, command := range commands {
-		if command == loadRead {
-			kept = kept[:len(kept)-1]
-			continue
-		}
-		kept = append(kept, command)
-	}
-	return kept
 }
 
 // invocationOf returns the podman invocation that the real runtime runs for the request.
@@ -243,7 +227,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 			NewListener: func(session github.Session, config listener.Config) (github.Listener, error) {
 				return listener.New(session, config)
 			},
-			NewPodman: func(string, []string, *slog.Logger) (cli.Podman, error) { return fake, nil },
+			NewPodman: func(string, []string, *slog.Logger, podman.Recorder) (cli.Podman, error) { return fake, nil },
 			FetchKey: func(context.Context, string, credentials.Token, string) (credentials.Key, error) {
 				return credentials.Key{}, nil
 			},
@@ -266,7 +250,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		if want := [][]int64{{requestID}}; !slices.EqualFunc(acquired, want, slices.Equal) {
 			t.Errorf("AcquireJobs received %v, want %v", acquired, want)
 		}
-		requests, stopped, commands := fake.Requests(), fake.Stopped(), withoutLoadReads(fake.Calls())
+		requests, stopped, commands := fake.Requests(), fake.Stopped(), fake.Calls()
 		if len(requests) != 1 {
 			t.Fatalf("%d containers started, want 1", len(requests))
 		}
@@ -302,7 +286,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		// The machine stays up while the container runs, however long.
 		time.Sleep(2 * machineDelay)
 		synctest.Wait()
-		stopped, commands = fake.Stopped(), withoutLoadReads(fake.Calls())
+		stopped, commands = fake.Stopped(), fake.Calls()
 		if len(stopped) != 0 || slices.Contains(commands, "machine stop "+machineName) {
 			t.Fatalf("the machine or the container stopped while the job runs: containers %q, commands %q", stopped, commands)
 		}
@@ -313,7 +297,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		close(session.completed)
 		synctest.Wait()
 		polls, acked, acquired = session.snapshot()
-		requests, stopped, commands = fake.Requests(), fake.Stopped(), withoutLoadReads(fake.Calls())
+		requests, stopped, commands = fake.Requests(), fake.Stopped(), fake.Calls()
 		if len(requests) != 1 {
 			t.Errorf("%d containers started after the job, want 1", len(requests))
 		}
@@ -337,7 +321,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		close(session.again)
 		synctest.Wait()
 		_, acked, acquired = session.snapshot()
-		requests, stopped, commands = fake.Requests(), fake.Stopped(), withoutLoadReads(fake.Calls())
+		requests, stopped, commands = fake.Requests(), fake.Stopped(), fake.Calls()
 		if want := [][]int64{{requestID}, {requestID + 1, requestID + 2}}; !slices.EqualFunc(acquired, want, slices.Equal) {
 			t.Errorf("AcquireJobs received %v, want %v", acquired, want)
 		}
@@ -360,7 +344,7 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		close(session.completedAgain)
 		synctest.Wait()
 		_, acked, _ = session.snapshot()
-		requests, stopped, commands = fake.Requests(), fake.Stopped(), withoutLoadReads(fake.Calls())
+		requests, stopped, commands = fake.Requests(), fake.Stopped(), fake.Calls()
 		if want := []int{1, 2, 3, 4, 5, 6}; !slices.Equal(acked, want) {
 			t.Errorf("acked %v, want each message once: %v", acked, want)
 		}
@@ -371,17 +355,16 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		// Before the idle delay the machine runs; after it, the machine stops once nothing runs.
 		time.Sleep(machineDelay - time.Second)
 		synctest.Wait()
-		commands = withoutLoadReads(fake.Calls())
+		commands = fake.Calls()
 		if slices.Contains(commands, "machine stop "+machineName) {
 			t.Fatalf("the machine stopped before the idle delay: %q", commands)
 		}
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		commands = withoutLoadReads(fake.Calls())
+		commands = fake.Calls()
 		wantCommands = append(wantCommands, inspect, inspect, "ps --quiet", "machine stop "+machineName)
-		// A summary after the stop inspects the stopped machine and never starts it.
-		if !slices.Equal(commands[:min(len(commands), len(wantCommands))], wantCommands) || slices.ContainsFunc(commands[min(len(commands), len(wantCommands)):], func(c string) bool { return c != inspect }) {
-			t.Errorf("podman commands = %q, want %q, then inspects only", commands, wantCommands)
+		if !slices.Equal(commands, wantCommands) {
+			t.Errorf("podman commands = %q, want %q", commands, wantCommands)
 		}
 
 		cancel()
@@ -397,21 +380,12 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 			if record.Body == "Getting next message" {
 				t.Errorf("a poll line at %s reached the log, want none at INFO and above", record.Level)
 			}
-			if record.Event == "job.completed" && record.Attributes["vcs.repository.name"].String() == "budget" && record.Attributes["cicd.pipeline.result"].String() == "success" {
+			if record.Event == "job.completed" && record.Attributes["vcs.repository.name"].String() == "budget" && record.Attributes["cicd.pipeline.task.run.result"].String() == "success" {
 				completed++
 			}
 		}
 		if completed != 3 {
 			t.Errorf("%d job.completed lines of budget with success, want 3", completed)
-		}
-		loaded := 0
-		for _, record := range records {
-			if load, ok := record.Attributes["system.cpu.load_average.1m"]; ok && record.Event == "scaleset.summary" && load.Any() == 0.5 {
-				loaded++
-			}
-		}
-		if loaded == 0 {
-			t.Errorf("no scaleset.summary with the machine's load 0.5 after the interval:\n%s", logs.String())
 		}
 	})
 }
@@ -425,6 +399,7 @@ func jobOf(requestID int64) scaleset.JobMessageBase {
 		JobWorkflowRef:  "arcorbis/budget/.github/workflows/ci.yml@refs/heads/develop",
 		JobDisplayName:  "Tests",
 		WorkflowRunID:   41,
+		JobID:           fmt.Sprintf("job-%d", requestID),
 	}
 }
 
@@ -471,7 +446,7 @@ func logDependencies(fakeGitHub *fakeClient, session github.Session, fake *repai
 		NewListener: func(session github.Session, config listener.Config) (github.Listener, error) {
 			return listener.New(session, config)
 		},
-		NewPodman: func(_ string, _ []string, logger *slog.Logger) (cli.Podman, error) {
+		NewPodman: func(_ string, _ []string, logger *slog.Logger, _ podman.Recorder) (cli.Podman, error) {
 			binary, err := os.Executable()
 			if err != nil {
 				return nil, err
@@ -674,8 +649,8 @@ func TestAMacOSJobRunsInATartVMBesideAContainerJob(t *testing.T) {
 			NewListener: func(session github.Session, config listener.Config) (github.Listener, error) {
 				return listener.New(session, config)
 			},
-			NewPodman: func(string, []string, *slog.Logger) (cli.Podman, error) { return fake, nil },
-			NewTart: func(config tart.Config, logger *slog.Logger) (runner.Runtime, error) {
+			NewPodman: func(string, []string, *slog.Logger, podman.Recorder) (cli.Podman, error) { return fake, nil },
+			NewTart: func(config tart.Config, logger *slog.Logger, _ tart.Recorder) (runner.Runtime, error) {
 				config.Commands = vms
 				runtime, err := tart.New(config)
 				if err != nil {

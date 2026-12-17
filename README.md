@@ -75,7 +75,7 @@ A class whose runners keep exiting before they take a job is paused. An early ex
 
 A runner that exits before it takes a job, an early exit or an idle stop, stays registered on GitHub, offline. The scaler finds it by name in its scale set, removes it and logs `runner.removed`; a failed removal logs `runner.remove.failed` and the class keeps serving. An adopted runner, and a runner that exits after the scaler was cancelled, is left to GitHub, which removes an ephemeral runner that stays offline for more than a day.
 
-Ansible provisions the service user, configuration directories and bootstrap token file. The service reads the token from `bootstrap_token_path` in the configuration.
+Ansible provisions the service user and the configuration directories. With `bitwarden`, it also provisions the bootstrap token file, which the service reads from `bootstrap_token_path`. With `key_file`, a sync outside the scaler writes the key file and the scaler holds no vault client.
 
 ## Configuration
 
@@ -90,11 +90,7 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
   "image": "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "classes": {"small": 4, "medium": 2, "large": 1},
   "github_app": {"client_id": "Iv1.0123456789abcdef", "installation_id": 4242},
-  "bitwarden": {
-    "secret_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-    "bws_path": "/opt/example/bin/bws"
-  },
-  "bootstrap_token_path": "/etc/example/bootstrap-token",
+  "key_file": "/var/lib/example/app-key.pem",
   "podman": {
     "path": "/opt/example/bin/podman",
     "environment": ["PATH=/usr/bin:/bin", "HOME=/home/runner"],
@@ -102,6 +98,8 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
     "machine_idle_delay": "10m"
   },
   "runner_idle_delay": "30s",
+  "log_level": "INFO",
+  "metrics": {"listen": "127.0.0.1:9464"},
   "macos": {
     "max_runners": 2,
     "tart_path": "/opt/example/bin/tart",
@@ -121,7 +119,10 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `architecture` | `ARM64` or `X64` |
 | `image` | `<registry>/<path>:<tag>@sha256:<64 lowercase hex>`, a tag other than `latest`; the digest comes from the release notes of `action-runners` |
 | `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1; `macos` is refused here |
+| `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. The scaler reads it again each time it asks GitHub for a new installation token, so a rotated key needs no restart. A bad file after a good read keeps the last good key and writes one `key.file.read.failed` warning per streak of failures. Exactly one of `key_file` and `bitwarden` |
+| `bitwarden` | the other source of the key, an object with `secret_id` and `bws_path`; it needs `bootstrap_token_path` |
 | `bitwarden.secret_id` | a UUID |
+| `bootstrap_token_path` | the file that holds the Bitwarden token; set with `bitwarden` alone |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required |
 | `macos` | optional; when set, the host also serves the `macos` class and every field below is required |
@@ -130,6 +131,9 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `macos.guest_user` | the macOS short user name that SSH logs in as |
 | `macos.ssh_key_path` | the private key that SSH presents to the VM |
 | `macos.boot_timeout` | whole seconds from `30s` to `10m`, the wait for the address of a booting VM |
+| `log_level` | optional; `DEBUG`, `INFO`, `WARN` or `ERROR`, the lowest level written; `INFO` when absent |
+| `metrics` | optional; when absent, no metrics endpoint runs |
+| `metrics.listen` | `<host>:<port>` of the metrics endpoint, a port from 1 to 65535; an error names the field, never its value |
 
 Each runner container has these limits. The work directory and `/tmp` live on the container disk and go away with the container. `/dev/shm` counts against the memory limit.
 
@@ -146,9 +150,9 @@ Every runner has four labels: `self-hosted`, its system, its architecture and it
 The `run` command writes one JSON object per line to standard error, in the OpenTelemetry log data model of the [`logging` skill](https://github.com/arcorbis/claude-plugins/blob/develop/plugins/arcorbis-observability/skills/logging/SKILL.md) of `arcorbis-observability`:
 
 - `timestamp`: RFC 3339 in UTC with nanoseconds.
-- `severity_text` and `severity_number`: `DEBUG` 5, `INFO` 9, `WARN` 13, `ERROR` 17, `FATAL` 21. Lines below `INFO` are not written.
+- `severity_text` and `severity_number`: `DEBUG` 5, `INFO` 9, `WARN` 13, `ERROR` 17, `FATAL` 21. Lines below the `log_level` of the configuration, `INFO` by default, are not written.
 - `body`: a fixed sentence.
-- `event_name`: the dotted name of the event, when the line has one. Every line of the `actions/scaleset` listener has `listener.message`, and its attributes start with `listener.`. The listener's line before each poll, `Getting next message`, is written at `DEBUG`; `scaleset.summary` takes its place.
+- `event_name`: the dotted name of the event, when the line has one. Every line of the `actions/scaleset` listener has `listener.message`, and its attributes start with `listener.`. The listener's line before each poll, `Getting next message`, is written at `DEBUG`.
 - `resource`: `service.name` `action-runner-scaler`, `service.version`, `service.instance.id` drawn at start, `deployment.environment.name` `ci`, and `process.pid`. `OTEL_RESOURCE_ATTRIBUTES` (comma-separated `key=value` pairs, percent-encoded) overrides or adds keys, and `OTEL_SERVICE_NAME` overrides `service.name`. A malformed `OTEL_RESOURCE_ATTRIBUTES` stops `run` before any call to GitHub.
 - `attributes`: the variable data, a group as a dotted prefix. A line at `WARN` and above also carries `code.function.name`, `code.file.path` (relative to the repository root, or `module@version/...` for a library) and `code.line.number`.
 
@@ -166,12 +170,12 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `scaler.stopped` | INFO | none; written when a cancel stopped every class |
 | `scaler.failed` | FATAL | `error.type`, `exception.*`; written when `run` returns an error, before the exit with code 1 |
 | `scaler.panicked` | FATAL | `exception.type`, `exception.stacktrace`; written on a panic in a goroutine of the scaler, before the exit with code 2 |
+| `metrics.serving` | INFO | none; written when the metrics endpoint listens |
 | `scaleset.serving` | INFO | `runner.class`, `runner.scale_set.id`, `runner.scale_set.labels` (comma-separated, as GitHub holds them), `runner.scale_set.max_runners` |
 | `scaleset.replaced` | WARN | `runner.class`, `runner.scale_set.id`, `runner.scale_set.labels`, `runner.scale_set.replaced_labels`; written when an update left the old labels of a scale set ([actions/scaleset#140](https://github.com/actions/scaleset/issues/140)) and the scale set was deleted and created again |
-| `scaleset.summary` | INFO | every 10 minutes per class: `runner.class`, `runner.idle.count`, `runner.busy.count`, and since the previous summary `scaleset.poll.count`, `job.assigned.count`, `job.started.count`, `job.completed.count`; while the podman machine runs, `system.cpu.load_average.1m` and `system.memory.available_mib`, read through `podman machine ssh` |
-| `job.assigned` | INFO | `runner.class`, `vcs.repository.name`, `cicd.pipeline.name` (the workflow file), `cicd.pipeline.run.id`, `cicd.pipeline.task.name` (the job) |
+| `job.assigned` | INFO | `runner.class`, `vcs.repository.name`, `cicd.pipeline.name` (the workflow file), `cicd.pipeline.run.id`, `cicd.pipeline.task.name` (the job), `cicd.pipeline.task.run.id` (the job ID of the message) |
 | `job.started` | INFO | the attributes of `job.assigned`, `runner.id`, `job.queue.duration` (from the queueing to the runner) |
-| `job.completed` | INFO; WARN when the result is not `success` | the attributes of `job.assigned`, `cicd.pipeline.result` (`success`, `failure`, `cancellation`), `runner.id` and `job.duration` once a runner took the job |
+| `job.completed` | INFO; WARN when the result is not `success` | the attributes of `job.assigned`, `cicd.pipeline.task.run.result` (`success`, `failure`, `cancellation`), `runner.id` and `job.duration` once a runner took the job |
 | `session.close.failed` | ERROR | `runner.class`, `error.type`, `exception.*` |
 | `listener.message` | as the library writes it | `runner.class`, `runner.scale_set.id`, and the library's attributes, under `listener.` |
 | `runner.started` | INFO | `runner.id`, `runner.class` |
@@ -191,4 +195,40 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `machine.stopped` | INFO | `runner.machine.name` |
 | `machine.list.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
 | `machine.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
-| `machine.load.failed` | WARN | `runner.class`, `error.type`, `exception.*`; the summary is written without the load |
+| `key.file.read.failed` | WARN | `error.type`, `exception.*`; written once per streak of failed reads of `key_file`, when the scaler signs with the last good key |
+
+## Observability
+
+### Loki
+
+The log lines follow the [line format](#logs). A collector reads them and places their fields in Loki as follows.
+
+| Loki place | Fields |
+|---|---|
+| Stream labels | `service_name` (from `resource.service.name`), `service_namespace` (when set), `deployment_environment`, `host` (added by the collector), `level` (from `severity_text`) |
+| Structured metadata | `event_name`, `trace_id`, `span_id`, `runner.class`, `runner.id`, `cicd.pipeline.run.id`, `cicd.pipeline.task.run.id` |
+| Line body | the whole JSON line; the other attributes are read with `\| json` |
+| Timestamp | the `timestamp` field |
+
+The scaler writes no host name and no address. `cicd.pipeline.task.run.id` joins the `job.assigned`, `job.started` and `job.completed` lines of one job.
+
+### Metrics
+
+With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text format on `metrics.listen`, and writes `metrics.serving` once it listens. A failure to listen stops `run` before any call to Bitwarden or GitHub; its error names neither the address nor the port. The endpoint stops with `run`. The registry also holds the `go_*` and `process_*` metrics of the Go client.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `cicd_worker_count` | gauge, read at the scrape | `runner_class`, `cicd_worker_state` (`available`, `busy`) |
+| `runner_scaler_max_runners` | gauge | `runner_class` |
+| `runner_scaler_class_paused` | gauge, 1 while the class is paused after early exits, 0 otherwise | `runner_class` |
+| `runner_scaler_job_queue_duration_seconds` | histogram, buckets 1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600 | `runner_class`, `vcs_repository_name` |
+| `runner_scaler_job_duration_seconds` | histogram, buckets 10, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200 | `runner_class`, `vcs_repository_name`, `cicd_pipeline_task_run_result` |
+| `runner_scaler_runner_exits_total` | counter | `runner_class`, `reason` (`job`, `idle`, `surplus`, `early`, `shutdown`) |
+| `runner_scaler_runner_nonzero_exits_total` | counter, a container or VM that exited with a code other than 0 | `runner_class` |
+| `runner_scaler_listener_last_message_timestamp_seconds` | gauge, the Unix time of the last answer to a poll | `runner_class` |
+| `cicd_system_errors_total` | counter | `cicd_system_component` (`listener`, `registration`, `podman`, `tart`), `error_type` (the `error.type` of the log line) |
+| `runner_scaler_build_info` | gauge, always 1 | `version` |
+
+A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` or `surplus` when the scaler stopped it for that reason, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
+
+In a container, `metrics.listen` is `0.0.0.0:<port>`, and the port is published on `127.0.0.1` of the host only.
