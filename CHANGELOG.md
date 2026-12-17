@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.0.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.5.1...v2.0.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **credentials:** key_file is required, and a configuration with bitwarden or bootstrap_token_path fails to load. Replace them with key_file.
+
+### Bug Fixes
+
+* **service:** wait for the agent to unload before it loads again ([#137](https://github.com/arcorbis/action-runner-scaler/issues/137)) ([c693c66](https://github.com/arcorbis/action-runner-scaler/commit/c693c66d4511ecaf265537e25bfbe5e741dfa922)), closes [#135](https://github.com/arcorbis/action-runner-scaler/issues/135)
+
+
+### Code Refactoring
+
+* **credentials:** remove the bitwarden source ([#138](https://github.com/arcorbis/action-runner-scaler/issues/138)) ([517c55e](https://github.com/arcorbis/action-runner-scaler/commit/517c55eb4c5dc6c5ebb8971ec2602fc243ee0e45)), closes [#136](https://github.com/arcorbis/action-runner-scaler/issues/136)
+
 ## [1.5.1](https://github.com/arcorbis/action-runner-scaler/compare/v1.5.0...v1.5.1) (2026-12-17)
 
 
