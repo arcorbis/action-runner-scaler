@@ -75,7 +75,7 @@ A class whose runners keep exiting before they take a job is paused. An early ex
 
 A runner that exits before it takes a job, an early exit or an idle stop, stays registered on GitHub, offline. The scaler finds it by name in its scale set, removes it and logs `runner.removed`; a failed removal logs `runner.remove.failed` and the class keeps serving. An adopted runner, and a runner that exits after the scaler was cancelled, is left to GitHub, which removes an ephemeral runner that stays offline for more than a day.
 
-Ansible provisions the service user and the configuration directories. With `bitwarden`, it also provisions the bootstrap token file, which the service reads from `bootstrap_token_path`. With `key_file`, a sync outside the scaler writes the key file and the scaler holds no vault client.
+Ansible provisions the service user and the configuration directories. A sync outside the scaler writes the key file that `key_file` names.
 
 ## Configuration
 
@@ -119,10 +119,7 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `architecture` | `ARM64` or `X64` |
 | `image` | `<registry>/<path>:<tag>@sha256:<64 lowercase hex>`, a tag other than `latest`; the digest comes from the release notes of `action-runners` |
 | `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1; `macos` is refused here |
-| `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. The scaler reads it again each time it asks GitHub for a new installation token, so a rotated key needs no restart. A bad file after a good read keeps the last good key and writes one `key.file.read.failed` warning per streak of failures. Exactly one of `key_file` and `bitwarden` |
-| `bitwarden` | the other source of the key, an object with `secret_id` and `bws_path`; it needs `bootstrap_token_path` |
-| `bitwarden.secret_id` | a UUID |
-| `bootstrap_token_path` | the file that holds the Bitwarden token; set with `bitwarden` alone |
+| `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. The scaler reads it again each time it asks GitHub for a new installation token, so a rotated key needs no restart. A bad file after a good read keeps the last good key and writes one `key.file.read.failed` warning per streak of failures. Required. |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required |
 | `macos` | optional; when set, the host also serves the `macos` class and every field below is required |
@@ -214,7 +211,7 @@ The scaler writes no host name and no address. `cicd.pipeline.task.run.id` joins
 
 ### Metrics
 
-With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text format on `metrics.listen`, and writes `metrics.serving` once it listens. A failure to listen stops `run` before any call to Bitwarden or GitHub; its error names neither the address nor the port. The endpoint stops with `run`. The registry also holds the `go_*` and `process_*` metrics of the Go client.
+With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text format on `metrics.listen`, and writes `metrics.serving` once it listens. A failure to listen stops `run` before any call to GitHub; its error names neither the address nor the port. The endpoint stops with `run`. The registry also holds the `go_*` and `process_*` metrics of the Go client.
 
 | Metric | Type | Labels |
 |---|---|---|

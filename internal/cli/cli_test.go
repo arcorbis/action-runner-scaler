@@ -36,65 +36,23 @@ import (
 )
 
 const (
-	hostLabel     = "canary-host"
-	tokenSentinel = "canary-bootstrap-token"
-	jitSentinel   = "canary-jit-configuration"
+	hostLabel   = "canary-host"
+	jitSentinel = "canary-jit-configuration"
 	// keyBody is the base64 of "KEYSENTINEL".
 	keyBody      = "S0VZU0VOVElORUw="
 	keyPEM       = "-----BEGIN PRIVATE KEY-----\n" + keyBody + "\n-----END PRIVATE KEY-----\n"
-	secretID     = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
-	fakeBwsName  = "bws-fake"
 	organization = "https://github.com/invented-org"
 	processID    = 4242
 	runnerImage  = "registry.invented/runner:1.0.0@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 )
 
-// TestMain makes the test binary the fake bws when a symlink named fakeBwsName runs it, and the fake podman when
-// its environment sets podmantest.Switch.
+// TestMain makes the test binary the fake podman when its environment sets podmantest.Switch.
 func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) == fakeBwsName {
-		out, _ := json.Marshal(map[string]string{"value": keyPEM})
-		os.Stdout.Write(out)
-		os.Exit(0)
-	}
 	podmantest.Main(m)
 }
 
-// fetchedKey runs the real credentials.FetchKey against the fake bws, outside any bubble.
-func fetchedKey(t *testing.T, token credentials.Token) credentials.Key {
-	t.Helper()
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), fakeBwsName)
-	if err := os.Symlink(binary, path); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	key, err := credentials.FetchKey(ctx, path, token, secretID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return key
-}
-
-func writeToken(t *testing.T) string {
-	t.Helper()
-	directory := filepath.Join(t.TempDir(), "home", "canary", "bootstrap")
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(directory, "token")
-	if err := os.WriteFile(path, []byte(tokenSentinel+"\n"), 0o400); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-// writeConfig writes a configuration file with the given classes and an optional podman machine.
-func writeConfig(t *testing.T, tokenPath string, classes map[string]int, machine string) string {
+// writeConfig writes a configuration file with key_file at keyPath, the given classes and an optional podman machine.
+func writeConfig(t *testing.T, keyPath string, classes map[string]int, machine string) string {
 	t.Helper()
 	podman := map[string]any{"path": "/opt/invented/podman", "environment": []string{"PATH=/invented"}}
 	if machine != "" {
@@ -102,17 +60,16 @@ func writeConfig(t *testing.T, tokenPath string, classes map[string]int, machine
 		podman["machine_idle_delay"] = "10m"
 	}
 	content, err := json.Marshal(map[string]any{
-		"organization_url":     organization,
-		"runner_group":         scaleset.DefaultRunnerGroup,
-		"host":                 hostLabel,
-		"architecture":         "ARM64",
-		"image":                runnerImage,
-		"classes":              classes,
-		"github_app":           map[string]any{"client_id": "Iv1.invented", "installation_id": 7},
-		"bitwarden":            map[string]any{"secret_id": secretID, "bws_path": "/opt/invented/bws"},
-		"bootstrap_token_path": tokenPath,
-		"podman":               podman,
-		"runner_idle_delay":    "15m",
+		"organization_url":  organization,
+		"runner_group":      scaleset.DefaultRunnerGroup,
+		"host":              hostLabel,
+		"architecture":      "ARM64",
+		"image":             runnerImage,
+		"classes":           classes,
+		"github_app":        map[string]any{"client_id": "Iv1.invented", "installation_id": 7},
+		"key_file":          keyPath,
+		"podman":            podman,
+		"runner_idle_delay": "15m",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -139,9 +96,9 @@ var macOSBackend = map[string]any{
 }
 
 // writeMacOSConfig writes the configuration of writeConfig with the macos object.
-func writeMacOSConfig(t *testing.T, tokenPath string, classes map[string]int, machine string) string {
+func writeMacOSConfig(t *testing.T, keyPath string, classes map[string]int, machine string) string {
 	t.Helper()
-	path := writeConfig(t, tokenPath, classes, machine)
+	path := writeConfig(t, keyPath, classes, machine)
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -188,7 +145,6 @@ func (s *fakeSession) Close(ctx context.Context) error {
 type fakeClient struct {
 	githubtest.Runners
 	mu       sync.Mutex
-	config   scaleset.ClientWithGitHubAppConfig
 	sessions map[int]*fakeSession
 	closes   atomic.Int64
 	// sessionError fails MessageSessionClient for that scale set ID.
@@ -306,11 +262,9 @@ type harness struct {
 	behaviour map[int]func(ctx context.Context, scaler listener.Scaler) error
 	// environment holds the variables that LookupEnv reads.
 	environment map[string]string
-	token       string
-	key         credentials.Key
-	fetchErr    error
-	fetchCall   atomic.Int64
-	clientNew   atomic.Int64
+	// readErr fails ReadKeyFile when set; readCalls counts its calls.
+	readErr   error
+	readCalls atomic.Int64
 	// jwtNew counts the clients built with a JWT provider; jwtConfig and jwtProvider hold the last call.
 	jwtNew      atomic.Int64
 	jwtConfig   scaleset.ClientWithJWTProviderConfig
@@ -320,7 +274,7 @@ type harness struct {
 	stdout      bytes.Buffer
 }
 
-func newHarness(key credentials.Key) *harness {
+func newHarness() *harness {
 	existing := map[runner.ClassName][]string{}
 	h := &harness{
 		client:    newFakeClient(),
@@ -329,14 +283,8 @@ func newHarness(key credentials.Key) *harness {
 		existing:  existing,
 		listeners: map[int]*fakeListener{},
 		behaviour: map[int]func(context.Context, listener.Scaler) error{},
-		key:       key,
 	}
 	h.deps = cli.Dependencies{
-		NewClient: func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error) {
-			h.clientNew.Add(1)
-			h.client.config = config
-			return h.client, nil
-		},
 		NewClientWithJWTProvider: func(config scaleset.ClientWithJWTProviderConfig, provider scaleset.JWTProvider) (github.Client, error) {
 			h.jwtNew.Add(1)
 			h.jwtConfig, h.jwtProvider = config, provider
@@ -366,13 +314,13 @@ func newHarness(key credentials.Key) *harness {
 			h.tartConfigs = append(h.tartConfigs, config)
 			return h.tart, nil
 		},
-		FetchKey: func(_ context.Context, _ string, token credentials.Token, _ string) (credentials.Key, error) {
-			h.fetchCall.Add(1)
-			h.token = token.Reveal()
-			return h.key, h.fetchErr
+		ReadKeyFile: func(path string) (credentials.Key, error) {
+			h.readCalls.Add(1)
+			if h.readErr != nil {
+				return credentials.Key{}, h.readErr
+			}
+			return credentials.ReadKeyFile(path)
 		},
-		LoadToken:   credentials.LoadToken,
-		ReadKeyFile: credentials.ReadKeyFile,
 		LookupEnv: func(name string) (string, bool) {
 			value, ok := h.environment[name]
 			return value, ok
@@ -392,9 +340,9 @@ func (h *harness) listener(id int) *fakeListener {
 
 func TestTwoClasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
+		h := newHarness()
 		h.existing["small"] = []string{"canary-host-small-aaaaaaaa"}
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 2, "medium": 3}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 2, "medium": 3}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
 		done := make(chan error, 1)
@@ -415,14 +363,14 @@ func TestTwoClasses(t *testing.T) {
 				t.Errorf("session of scale set %d has owner %q, want the host", id, session.owner)
 			}
 		}
-		if got := h.client.config.GitHubConfigURL; got != organization {
+		if got := h.jwtConfig.GitHubConfigURL; got != organization {
 			t.Errorf("client URL = %q, want %q", got, organization)
 		}
-		if got := h.client.config.GitHubAppAuth; got.ClientID != "Iv1.invented" || got.InstallationID != 7 {
-			t.Errorf("client app = %+v", got)
+		if got := h.jwtConfig; got.InstallationID != 7 {
+			t.Errorf("client installation = %d, want 7", got.InstallationID)
 		}
-		if h.token != tokenSentinel {
-			t.Error("FetchKey did not receive the bootstrap token")
+		if h.readCalls.Load() == 0 {
+			t.Error("the key file was not read")
 		}
 		if h.podman.path != "/opt/invented/podman" || !slices.Equal(h.podman.env, []string{"PATH=/invented"}) {
 			t.Errorf("podman built with %q %q", h.podman.path, h.podman.env)
@@ -454,8 +402,8 @@ func TestTwoClasses(t *testing.T) {
 
 func TestTheMacOSObjectServesTheMacOSScaleSetWithTheTartRuntime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
-		path := writeMacOSConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		h := newHarness()
+		path := writeMacOSConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
 		done := make(chan error, 1)
@@ -501,7 +449,7 @@ func TestTheMacOSObjectServesTheMacOSScaleSetWithTheTartRuntime(t *testing.T) {
 
 func TestAPauseOfTheMacOSClassRepairsNoContainerStorage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
+		h := newHarness()
 		again := make(chan struct{})
 		h.behaviour[14] = func(ctx context.Context, scaler listener.Scaler) error {
 			message := &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 2}}
@@ -514,7 +462,7 @@ func TestAPauseOfTheMacOSClassRepairsNoContainerStorage(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		path := writeMacOSConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		path := writeMacOSConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
 		done := make(chan error, 1)
@@ -546,8 +494,8 @@ func TestAPauseOfTheMacOSClassRepairsNoContainerStorage(t *testing.T) {
 
 func TestMachineWrapsTheRuntime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "invented-machine")
+		h := newHarness()
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "invented-machine")
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{}) }()
@@ -565,10 +513,10 @@ func TestMachineWrapsTheRuntime(t *testing.T) {
 
 func TestOneListenerFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
+		h := newHarness()
 		boom := errors.New("invented listener failure")
 		h.behaviour[12] = func(context.Context, listener.Scaler) error { return boom }
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1, "medium": 1, "large": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1, "medium": 1, "large": 1}, "")
 		err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
 		if !errors.Is(err, boom) {
 			t.Fatalf("Run = %v, want the listener error", err)
@@ -588,7 +536,7 @@ func TestOneListenerFails(t *testing.T) {
 
 func TestFirstErrorIsKept(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
+		h := newHarness()
 		first := errors.New("invented first failure")
 		h.behaviour[11] = func(context.Context, listener.Scaler) error { return first }
 		// The second class fails after the first cancelled it, with an error of its own.
@@ -596,7 +544,7 @@ func TestFirstErrorIsKept(t *testing.T) {
 			<-ctx.Done()
 			return errors.New("invented second failure")
 		}
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1, "medium": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1, "medium": 1}, "")
 		err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
 		if !errors.Is(err, first) || !strings.Contains(err.Error(), `"small"`) {
 			t.Fatalf("Run = %v, want the first failure of small", err)
@@ -607,10 +555,10 @@ func TestFirstErrorIsKept(t *testing.T) {
 
 func TestSessionFailureNamesTheClass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
+		h := newHarness()
 		boom := errors.New("invented session failure")
 		h.client.sessionError[11] = boom
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1, "medium": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1, "medium": 1}, "")
 		err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
 		if !errors.Is(err, boom) || !strings.Contains(err.Error(), `"small"`) {
 			t.Fatalf("Run = %v, want the session error of small", err)
@@ -624,8 +572,8 @@ func TestSessionFailureNamesTheClass(t *testing.T) {
 
 func TestCancelStopsEveryClass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1, "medium": 1}, "")
+		h := newHarness()
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1, "medium": 1}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{}) }()
@@ -651,13 +599,13 @@ func TestCancelStopsEveryClass(t *testing.T) {
 
 func TestAdoptFailureNamesTheClass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
+		h := newHarness()
 		h.podman.OnList = func(runner.ClassName) ([]string, error) {
 			return nil, errors.New("invented list failure")
 		}
 		ran := false
 		h.behaviour[11] = func(context.Context, listener.Scaler) error { ran = true; return nil }
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
 		if err == nil || !strings.Contains(err.Error(), `"small"`) || !strings.Contains(err.Error(), "invented list failure") {
 			t.Fatalf("Run = %v, want the adopt error of small", err)
@@ -675,21 +623,21 @@ func TestEarlyFailuresPrecedeGitHub(t *testing.T) {
 		setup func(t *testing.T, h *harness) []string
 		want  string
 	}{
-		{"missing bootstrap file", func(t *testing.T, h *harness) []string {
+		{"missing key file", func(t *testing.T, h *harness) []string {
 			missing := filepath.Join(t.TempDir(), "absent")
 			return []string{"run", "--config", writeConfig(t, missing, map[string]int{"small": 1}, "")}
-		}, "bootstrap file"},
-		{"bws failure", func(t *testing.T, h *harness) []string {
-			h.fetchErr = errors.New("invented bws failure")
-			return []string{"run", "--config", writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")}
-		}, "invented bws failure"},
+		}, "key file"},
+		{"key file failure", func(t *testing.T, h *harness) []string {
+			h.readErr = errors.New("invented key file failure")
+			return []string{"run", "--config", writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")}
+		}, "invented key file failure"},
 		{"missing configuration", func(t *testing.T, h *harness) []string {
 			return []string{"run", "--config", filepath.Join(t.TempDir(), "absent.json")}
 		}, "configuration"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			h := newHarness(credentials.Key{})
+			h := newHarness()
 			arguments := c.setup(t, h)
 			// The bound fails a run that wrongly goes on to serve, instead of hanging.
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -698,7 +646,7 @@ func TestEarlyFailuresPrecedeGitHub(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("Run = %v, want an error with %q", err, c.want)
 			}
-			if h.clientNew.Load() != 0 || len(h.client.sessions) != 0 {
+			if h.jwtNew.Load() != 0 || len(h.client.sessions) != 0 {
 				t.Error("GitHub was reached")
 			}
 		})
@@ -706,39 +654,15 @@ func TestEarlyFailuresPrecedeGitHub(t *testing.T) {
 }
 
 func TestClientFailure(t *testing.T) {
-	h := newHarness(credentials.Key{})
-	h.deps.NewClient = func(scaleset.ClientWithGitHubAppConfig) (github.Client, error) {
+	h := newHarness()
+	h.deps.NewClientWithJWTProvider = func(scaleset.ClientWithJWTProviderConfig, scaleset.JWTProvider) (github.Client, error) {
 		return nil, errors.New("invented client failure")
 	}
-	path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+	path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 	err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "invented client failure") {
 		t.Fatalf("Run = %v", err)
 	}
-}
-
-// writeKeyFileConfig writes the configuration of writeConfig with key_file in place of bitwarden and the token.
-func writeKeyFileConfig(t *testing.T, keyPath string) string {
-	t.Helper()
-	path := writeConfig(t, "", map[string]int{"small": 1}, "")
-	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tree map[string]any
-	if err := json.Unmarshal(content, &tree); err != nil {
-		t.Fatal(err)
-	}
-	delete(tree, "bitwarden")
-	delete(tree, "bootstrap_token_path")
-	tree["key_file"] = keyPath
-	if content, err = json.Marshal(tree); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, content, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func writeKey(t *testing.T, mode os.FileMode) string {
@@ -753,30 +677,20 @@ func writeKey(t *testing.T, mode os.FileMode) string {
 	return path
 }
 
-// noBitwarden fails the test when the run reaches the token or bws.
-func noBitwarden(t *testing.T, h *harness) {
-	t.Helper()
-	h.deps.LoadToken = func(string) (credentials.Token, error) {
-		t.Error("the run loaded the bootstrap token")
-		return credentials.Token{}, errors.New("unexpected")
-	}
-}
-
-func TestRunWithKeyFileBuildsTheClientWithAJWTProviderAndNeverStartsBws(t *testing.T) {
-	h := newHarness(credentials.Key{})
-	noBitwarden(t, h)
+func TestRunBuildsTheClientWithAJWTProvider(t *testing.T) {
+	h := newHarness()
 	h.deps.NewClientWithJWTProvider = func(config scaleset.ClientWithJWTProviderConfig, provider scaleset.JWTProvider) (github.Client, error) {
 		h.jwtNew.Add(1)
 		h.jwtConfig, h.jwtProvider = config, provider
 		return nil, errors.New("invented client failure")
 	}
-	path := writeKeyFileConfig(t, writeKey(t, 0o600))
+	path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 	err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "invented client failure") {
 		t.Fatalf("Run = %v", err)
 	}
-	if h.jwtNew.Load() != 1 || h.clientNew.Load() != 0 {
-		t.Errorf("NewClientWithJWTProvider called %d times and NewClient %d times, want 1 and 0", h.jwtNew.Load(), h.clientNew.Load())
+	if h.jwtNew.Load() != 1 {
+		t.Errorf("NewClientWithJWTProvider called %d times, want 1", h.jwtNew.Load())
 	}
 	if h.jwtProvider == nil {
 		t.Error("the client received no JWT provider")
@@ -784,48 +698,24 @@ func TestRunWithKeyFileBuildsTheClientWithAJWTProviderAndNeverStartsBws(t *testi
 	if h.jwtConfig.InstallationID == 0 || h.jwtConfig.GitHubConfigURL == "" || h.jwtConfig.SystemInfo.System != "action-runner-scaler" {
 		t.Errorf("the client received the configuration %+v", h.jwtConfig)
 	}
-	if h.fetchCall.Load() != 0 {
-		t.Error("the run started bws")
-	}
-}
-
-func TestRunWithBitwardenBuildsTheClientWithTheKey(t *testing.T) {
-	h := newHarness(credentials.Key{})
-	h.deps.NewClient = func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error) {
-		h.clientNew.Add(1)
-		return nil, errors.New("invented client failure")
-	}
-	path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
-	if err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{}); err == nil {
-		t.Fatal("Run succeeded")
-	}
-	if h.clientNew.Load() != 1 || h.jwtNew.Load() != 0 {
-		t.Errorf("NewClient called %d times and NewClientWithJWTProvider %d times, want 1 and 0", h.clientNew.Load(), h.jwtNew.Load())
-	}
 }
 
 func TestRunWithAKeyFileOpenToOthersStopsBeforeGitHub(t *testing.T) {
-	h := newHarness(credentials.Key{})
-	noBitwarden(t, h)
+	h := newHarness()
 	keyPath := writeKey(t, 0o644)
-	path := writeKeyFileConfig(t, keyPath)
+	path := writeConfig(t, keyPath, map[string]int{"small": 1}, "")
 	err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), keyPath) || strings.Contains(err.Error(), keyBody) {
 		t.Fatalf("Run = %v, want an error naming the file without its content", err)
 	}
-	if h.clientNew.Load() != 0 || h.fetchCall.Load() != 0 {
-		t.Error("the run reached GitHub or bws")
+	if h.jwtNew.Load() != 0 {
+		t.Error("the run reached GitHub")
 	}
 }
 
 func TestLogsHoldNoSecret(t *testing.T) {
-	token, err := credentials.LoadToken(writeToken(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := fetchedKey(t, token)
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(key)
+		h := newHarness()
 		// A job is assigned: the scaler asks the client for a JIT configuration and starts a runner with it.
 		h.behaviour[11] = func(ctx context.Context, scaler listener.Scaler) error {
 			message := &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1}}
@@ -835,7 +725,7 @@ func TestLogsHoldNoSecret(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1, "medium": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1, "medium": 1}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
 		done := make(chan error, 1)
@@ -848,9 +738,6 @@ func TestLogsHoldNoSecret(t *testing.T) {
 		h.podman.ExitAll()
 		synctest.Wait()
 
-		if h.client.config.GitHubAppAuth.PrivateKey != keyPEM {
-			t.Fatal("the client did not receive the key: the test proves nothing")
-		}
 		if started := h.podman.Requests(); len(started) != 1 || started[0].JITConfig != jitSentinel {
 			t.Fatal("no runner started with the JIT configuration: the test proves nothing")
 		}
@@ -870,7 +757,7 @@ func TestLogsHoldNoSecret(t *testing.T) {
 				t.Errorf("log line is not JSON: %q", line)
 			}
 		}
-		for _, secret := range []string{tokenSentinel, keyBody, "KEYSENTINEL", jitSentinel} {
+		for _, secret := range []string{keyBody, "KEYSENTINEL", jitSentinel} {
 			if strings.Contains(logs, secret) {
 				t.Errorf("logs hold %q", secret)
 			}
@@ -879,13 +766,8 @@ func TestLogsHoldNoSecret(t *testing.T) {
 }
 
 func TestAClassIssuesTheConfigurationsOfItsScaleSetAndRepairsItsStorage(t *testing.T) {
-	token, err := credentials.LoadToken(writeToken(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := fetchedKey(t, token)
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(key)
+		h := newHarness()
 		h.behaviour[12] = func(ctx context.Context, scaler listener.Scaler) error {
 			message := &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 3}}
 			if err := scaler.Scale(ctx, message); err != nil {
@@ -894,7 +776,7 @@ func TestAClassIssuesTheConfigurationsOfItsScaleSetAndRepairsItsStorage(t *testi
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		path := writeConfig(t, writeToken(t), map[string]int{"medium": 3}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"medium": 3}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{}) }()
@@ -964,9 +846,9 @@ func lineWithBody(t *testing.T, lines []map[string]any, body string) map[string]
 
 func TestRunWritesTheLogDataModelForItsOwnLinesAndTheListeners(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
+		h := newHarness()
 		h.environment = map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "deployment.environment.name=development"}
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
 		done := make(chan error, 1)
@@ -1014,9 +896,9 @@ func TestRunWritesTheLogDataModelForItsOwnLinesAndTheListeners(t *testing.T) {
 
 func TestRunWarnsOfAScaleSetCreatedAgainAndNamesItsLabels(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
+		h := newHarness()
 		h.client.stale = &scaleset.RunnerScaleSet{ID: 7, Name: "canary-host-small", Labels: []scaleset.Label{{Type: "System", Name: "small"}, {Type: "System", Name: "linux"}}}
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
 		done := make(chan error, 1)
@@ -1057,8 +939,8 @@ func TestRunWarnsOfAScaleSetCreatedAgainAndNamesItsLabels(t *testing.T) {
 
 func TestRunLogsItsStartWithTheClassCountAndItsStopOnACancel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1, "medium": 1}, "")
+		h := newHarness()
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1, "medium": 1}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
 		done := make(chan error, 1)
@@ -1086,9 +968,9 @@ func TestRunLogsItsStartWithTheClassCountAndItsStopOnACancel(t *testing.T) {
 
 func TestAFailedRunWritesNoStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
+		h := newHarness()
 		h.client.sessionError[11] = errors.New("invented session failure")
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		var stderr bytes.Buffer
 		if err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &stderr); err == nil {
 			t.Fatal("Run = nil, want the session error")
@@ -1101,9 +983,9 @@ func TestAFailedRunWritesNoStop(t *testing.T) {
 
 func TestASessionCloseFailureIsLoggedWithTheClass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(credentials.Key{})
+		h := newHarness()
 		h.client.closeError = errors.New("invented close failure")
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
 		done := make(chan error, 1)
@@ -1129,20 +1011,20 @@ func TestASessionCloseFailureIsLoggedWithTheClass(t *testing.T) {
 }
 
 func TestAMalformedResourceAttributeStopsTheRunBeforeGitHub(t *testing.T) {
-	h := newHarness(credentials.Key{})
+	h := newHarness()
 	h.environment = map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "novalue"}
-	path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+	path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 	err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "OTEL_RESOURCE_ATTRIBUTES") {
 		t.Fatalf("Run = %v, want an error naming OTEL_RESOURCE_ATTRIBUTES", err)
 	}
-	if h.clientNew.Load() != 0 || h.fetchCall.Load() != 0 {
-		t.Fatal("the run reached Bitwarden or GitHub before it refused the variable")
+	if h.jwtNew.Load() != 0 || h.readCalls.Load() != 0 {
+		t.Fatal("the run reached the key file or GitHub before it refused the variable")
 	}
 }
 
 func TestAFailedRunWritesOneFatalLineAndNothingAfterIt(t *testing.T) {
-	h := newHarness(credentials.Key{})
+	h := newHarness()
 	missing := filepath.Join(t.TempDir(), "absent.json")
 	var stderr bytes.Buffer
 	if code := cli.Main(context.Background(), []string{"run", "--config", missing}, h.deps, &stderr); code != 1 {
@@ -1165,7 +1047,7 @@ func TestAFailedRunWritesOneFatalLineAndNothingAfterIt(t *testing.T) {
 }
 
 func TestAFailedCommandOtherThanRunPrintsItsErrorInPlainText(t *testing.T) {
-	h := newHarness(credentials.Key{})
+	h := newHarness()
 	var stderr bytes.Buffer
 	if code := cli.Main(context.Background(), []string{"version", "extra"}, h.deps, &stderr); code != 1 {
 		t.Fatalf("exit code %d, want 1", code)
@@ -1176,7 +1058,7 @@ func TestAFailedCommandOtherThanRunPrintsItsErrorInPlainText(t *testing.T) {
 }
 
 func TestMainReturnsZeroAfterASuccess(t *testing.T) {
-	h := newHarness(credentials.Key{})
+	h := newHarness()
 	var stderr bytes.Buffer
 	if code := cli.Main(context.Background(), []string{"version"}, h.deps, &stderr); code != 0 || stderr.Len() != 0 {
 		t.Fatalf("exit code %d and stderr %q, want 0 and nothing", code, stderr.String())
@@ -1200,9 +1082,9 @@ func checkPanicked(t *testing.T, exit loggingtest.Exit, function string) {
 
 func TestAPanicInAClassWritesScalerPanickedAndExitsWithTwo(t *testing.T) {
 	if loggingtest.IsChild(t) {
-		h := newHarness(credentials.Key{})
+		h := newHarness()
 		h.behaviour[11] = func(context.Context, listener.Scaler) error { panic("invented class panic") }
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		os.Exit(cli.Main(context.Background(), []string{"run", "--config", path}, h.deps, os.Stderr))
 	}
 	checkPanicked(t, loggingtest.RunChild(t), "cli_test.TestAPanicInAClassWritesScalerPanickedAndExitsWithTwo.func1()")
@@ -1210,9 +1092,9 @@ func TestAPanicInAClassWritesScalerPanickedAndExitsWithTwo(t *testing.T) {
 
 func TestAPanicInTheRunWritesScalerPanickedAndExitsWithTwo(t *testing.T) {
 	if loggingtest.IsChild(t) {
-		h := newHarness(credentials.Key{})
-		h.deps.LoadToken = func(string) (credentials.Token, error) { panic("invented run panic") }
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		h := newHarness()
+		h.deps.ReadKeyFile = func(string) (credentials.Key, error) { panic("invented run panic") }
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		os.Exit(cli.Main(context.Background(), []string{"run", "--config", path}, h.deps, os.Stderr))
 	}
 	checkPanicked(t, loggingtest.RunChild(t), "cli_test.TestAPanicInTheRunWritesScalerPanickedAndExitsWithTwo.func1()")
@@ -1254,7 +1136,7 @@ func TestTheDefaultTartRunsItsProgramsWithTheHomeDirectoryAlone(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
-	h := newHarness(credentials.Key{})
+	h := newHarness()
 	if err := cli.Run(context.Background(), []string{"version"}, h.deps, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
@@ -1278,13 +1160,13 @@ func TestArguments(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			h := newHarness(credentials.Key{})
+			h := newHarness()
 			var stderr bytes.Buffer
 			err := cli.Run(context.Background(), c.args, h.deps, &stderr)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("Run = %v, want an error with %q", err, c.want)
 			}
-			if h.clientNew.Load() != 0 || h.fetchCall.Load() != 0 {
+			if h.jwtNew.Load() != 0 || h.readCalls.Load() != 0 {
 				t.Error("a dependency ran")
 			}
 		})

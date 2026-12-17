@@ -32,16 +32,7 @@ type Listener interface {
 	Run(ctx context.Context, scaler listener.Scaler) error
 }
 
-// NewClient returns the client of a GitHub App installation, over the HTTP client of NewHTTPClient.
-func NewClient(config scaleset.ClientWithGitHubAppConfig) (Client, error) {
-	client, err := scaleset.NewClientWithGitHubApp(config, scaleset.WithHTTPClient(NewHTTPClient(scaleset.HTTPClientConfig{})))
-	if err != nil {
-		return nil, err
-	}
-	return sessionOpener{client}, nil
-}
-
-// NewClientWithJWTProvider returns the client of the scaleset library with the HTTP client of NewClient, signing its App JWTs through provider.
+// NewClientWithJWTProvider returns the client of the scaleset library over the HTTP client of NewHTTPClient, signing its App JWTs through provider.
 func NewClientWithJWTProvider(config scaleset.ClientWithJWTProviderConfig, provider scaleset.JWTProvider) (Client, error) {
 	client, err := scaleset.NewClientWithJWTProvider(config, provider, scaleset.WithHTTPClient(NewHTTPClient(scaleset.HTTPClientConfig{})))
 	if err != nil {

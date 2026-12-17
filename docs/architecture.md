@@ -8,7 +8,7 @@
 flowchart LR
   subgraph host["Host"]
     scaler["action-runner-scaler run"]
-    token["Bootstrap token file"]
+    keyfile["App key file"]
     config["Configuration file"]
     podman["Podman<br/>machine and containers<br/>small, medium, large"]
     tart["tart<br/>macOS VMs<br/>macos"]
@@ -17,13 +17,11 @@ flowchart LR
 
   subgraph platforms["Platforms"]
     github[("GitHub<br/>organization scale sets")]
-    bitwarden[("Bitwarden<br/>Secrets Manager")]
     registry[("Image registry")]
   end
 
   config --> scaler
-  token --> scaler
-  scaler -- "bws: App private key" --> bitwarden
+  keyfile -- "App private key" --> scaler
   scaler -- "App token, scale sets,<br/>message sessions" --> github
   github -- "jobs assigned" --> scaler
   scaler -- "JIT configuration" --> podman
@@ -37,13 +35,13 @@ flowchart LR
   classDef platformNode fill:#E3E8F1,stroke:#14233D,color:#14233D
   classDef fileNode fill:#F8EDD3,stroke:#B98A3C,color:#14233D
   class scaler,podman,tart,collector infraNode
-  class config,token fileNode
-  class github,bitwarden,registry platformNode
+  class config,keyfile fileNode
+  class github,registry platformNode
   style host fill:#FF6B1A1A,stroke:#FF6B1A
   style platforms fill:#14233D1A,stroke:#14233D
 ```
 
-- The configuration file holds identifiers and paths. The bootstrap token opens Bitwarden, which holds the private key of the GitHub App. With `key_file`, the scaler reads the file again each time it asks GitHub for a new installation token. A bad file after a good read keeps the last good key and logs one warning.
+- The configuration file holds identifiers and paths. `key_file` names the file that holds the private key of the GitHub App. The scaler reads the file again each time it asks GitHub for a new installation token. A bad file after a good read keeps the last good key and logs one warning.
 - Each class has its own scale set, named after the host and the class, and its own listener goroutine. An error in one class stops every class.
 - With a `metrics` object in the configuration, `run` serves Prometheus metrics on the address it names. A collector on the same host scrapes them.
 
@@ -120,7 +118,7 @@ flowchart TB
 |---|---|
 | `cli` | Commands `run`, `install`, `update` and `version` |
 | `config` | The configuration file of a host |
-| `credentials` | The App key from a file, or the bootstrap token then the App key from Bitwarden |
+| `credentials` | The App key from a file, and the JWT of the App signed with it |
 | `github` | Client, scale sets, message sessions, listeners and runner registrations |
 | `scaler` | One runner per assigned job, idle stop, early-exit pause |
 | `runner` | Size classes, unique names, the pool of places and the runtime interface |
