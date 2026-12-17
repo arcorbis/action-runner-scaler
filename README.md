@@ -75,7 +75,7 @@ A class whose runners keep exiting before they take a job is paused. An early ex
 
 A runner that exits before it takes a job, an early exit or an idle stop, stays registered on GitHub, offline. The scaler finds it by name in its scale set, removes it and logs `runner.removed`; a failed removal logs `runner.remove.failed` and the class keeps serving. An adopted runner, and a runner that exits after the scaler was cancelled, is left to GitHub, which removes an ephemeral runner that stays offline for more than a day.
 
-Ansible provisions the service user, configuration directories and bootstrap token file. The service reads the token from `bootstrap_token_path` in the configuration.
+Ansible provisions the service user and the configuration directories. With `bitwarden`, it also provisions the bootstrap token file, which the service reads from `bootstrap_token_path`. With `key_file`, a sync outside the scaler writes the key file and the scaler holds no vault client.
 
 ## Configuration
 
@@ -90,11 +90,7 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
   "image": "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "classes": {"small": 4, "medium": 2, "large": 1},
   "github_app": {"client_id": "Iv1.0123456789abcdef", "installation_id": 4242},
-  "bitwarden": {
-    "secret_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-    "bws_path": "/opt/example/bin/bws"
-  },
-  "bootstrap_token_path": "/etc/example/bootstrap-token",
+  "key_file": "/var/lib/example/app-key.pem",
   "podman": {
     "path": "/opt/example/bin/podman",
     "environment": ["PATH=/usr/bin:/bin", "HOME=/home/runner"],
@@ -123,7 +119,10 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `architecture` | `ARM64` or `X64` |
 | `image` | `<registry>/<path>:<tag>@sha256:<64 lowercase hex>`, a tag other than `latest`; the digest comes from the release notes of `action-runners` |
 | `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1; `macos` is refused here |
+| `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. Exactly one of `key_file` and `bitwarden` |
+| `bitwarden` | the other source of the key, an object with `secret_id` and `bws_path`; it needs `bootstrap_token_path` |
 | `bitwarden.secret_id` | a UUID |
+| `bootstrap_token_path` | the file that holds the Bitwarden token; set with `bitwarden` alone |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required |
 | `macos` | optional; when set, the host also serves the `macos` class and every field below is required |

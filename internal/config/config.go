@@ -56,11 +56,15 @@ type Config struct {
 	// Image is the runner image, pinned by tag and digest.
 	Image string
 	// Classes maps a size class to the maximum number of runners at once.
-	Classes            map[runner.ClassName]int
-	GitHubApp          GitHubApp
-	Bitwarden          Bitwarden
+	Classes   map[runner.ClassName]int
+	GitHubApp GitHubApp
+	// Bitwarden is the source of the App key, or nil with KeyFile.
+	Bitwarden *Bitwarden
+	// BootstrapTokenPath opens Bitwarden. Empty with KeyFile.
 	BootstrapTokenPath string
-	Podman             Podman
+	// KeyFile is the absolute path of the App key, or empty with Bitwarden.
+	KeyFile string
+	Podman  Podman
 	// RunnerIdleDelay is how long a runner waits for a job before it exits.
 	RunnerIdleDelay time.Duration
 	// MacOS is the macOS VM backend. Nil when the host has none.
@@ -126,6 +130,7 @@ type file struct {
 	GitHubApp          *fileGitHubApp `json:"github_app"`
 	Bitwarden          *fileBitwarden `json:"bitwarden"`
 	BootstrapTokenPath *string        `json:"bootstrap_token_path"`
+	KeyFile            *string        `json:"key_file"`
 	Podman             *filePodman    `json:"podman"`
 	RunnerIdleDelay    *string        `json:"runner_idle_delay"`
 	MacOS              *fileMacOS     `json:"macos"`
@@ -221,10 +226,7 @@ func (f file) validate() (Config, error) {
 	if config.GitHubApp, err = f.GitHubApp.validate(); err != nil {
 		return Config{}, err
 	}
-	if config.Bitwarden, err = f.Bitwarden.validate(); err != nil {
-		return Config{}, err
-	}
-	if config.BootstrapTokenPath, err = requiredPath("bootstrap_token_path", f.BootstrapTokenPath); err != nil {
+	if err = f.validateKeySource(&config); err != nil {
 		return Config{}, err
 	}
 	if config.Podman, err = f.Podman.validate(); err != nil {
@@ -243,6 +245,29 @@ func (f file) validate() (Config, error) {
 		return Config{}, err
 	}
 	return config, nil
+}
+
+// validateKeySource sets the source of the App key: exactly one of bitwarden and key_file.
+// bootstrap_token_path goes with bitwarden alone.
+func (f file) validateKeySource(config *Config) error {
+	var err error
+	switch {
+	case f.Bitwarden != nil && f.KeyFile != nil:
+		return errors.New("bitwarden and key_file are both set, want exactly one")
+	case f.KeyFile != nil:
+		if f.BootstrapTokenPath != nil {
+			return errors.New("bootstrap_token_path is set with key_file, want it with bitwarden alone")
+		}
+		config.KeyFile, err = requiredPath("key_file", f.KeyFile)
+		return err
+	case f.Bitwarden != nil:
+		if config.Bitwarden, err = f.Bitwarden.validate(); err != nil {
+			return err
+		}
+		config.BootstrapTokenPath, err = requiredPath("bootstrap_token_path", f.BootstrapTokenPath)
+		return err
+	}
+	return errors.New("bitwarden and key_file are both missing, want exactly one")
 }
 
 // checkLogLevel returns INFO for an absent log_level.
@@ -335,22 +360,19 @@ func (g *fileGitHubApp) validate() (GitHubApp, error) {
 	return GitHubApp{ClientID: clientID, InstallationID: *g.InstallationID}, nil
 }
 
-func (b *fileBitwarden) validate() (Bitwarden, error) {
-	if b == nil {
-		return Bitwarden{}, errors.New("bitwarden is missing")
-	}
+func (b *fileBitwarden) validate() (*Bitwarden, error) {
 	secretID, err := required("bitwarden.secret_id", b.SecretID)
 	if err != nil {
-		return Bitwarden{}, err
+		return nil, err
 	}
 	if err := credentials.ValidateSecretID(secretID); err != nil {
-		return Bitwarden{}, fmt.Errorf("bitwarden.secret_id: %w", err)
+		return nil, fmt.Errorf("bitwarden.secret_id: %w", err)
 	}
 	bwsPath, err := requiredPath("bitwarden.bws_path", b.BwsPath)
 	if err != nil {
-		return Bitwarden{}, err
+		return nil, err
 	}
-	return Bitwarden{SecretID: secretID, BwsPath: bwsPath}, nil
+	return &Bitwarden{SecretID: secretID, BwsPath: bwsPath}, nil
 }
 
 func (p *filePodman) validate() (Podman, error) {

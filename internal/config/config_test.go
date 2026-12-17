@@ -104,7 +104,7 @@ func TestLoadReadsEveryField(t *testing.T) {
 		Image:              "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		Classes:            map[runner.ClassName]int{"small": 4, "large": 1},
 		GitHubApp:          config.GitHubApp{ClientID: "Iv1.0123456789abcdef", InstallationID: 4242},
-		Bitwarden:          config.Bitwarden{SecretID: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", BwsPath: "/opt/example/bin/bws"},
+		Bitwarden:          &config.Bitwarden{SecretID: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", BwsPath: "/opt/example/bin/bws"},
 		BootstrapTokenPath: "/etc/example/bootstrap-token",
 		Podman: config.Podman{
 			Path:             "/opt/example/bin/podman",
@@ -569,5 +569,77 @@ func TestREADMEExampleLoads(t *testing.T) {
 	}
 	if _, err := loadString(t, example); err != nil {
 		t.Fatalf("Load of the README example: %v", err)
+	}
+}
+
+// keyFileDocument is the valid file with key_file in place of bitwarden and bootstrap_token_path.
+func keyFileDocument(t *testing.T) map[string]any {
+	t.Helper()
+	tree := document(t)
+	delete(tree, "bitwarden")
+	delete(tree, "bootstrap_token_path")
+	tree["key_file"] = "/var/lib/example/app-key.pem"
+	return tree
+}
+
+func TestLoadReadsTheKeyFileSource(t *testing.T) {
+	got, err := loadString(t, encode(t, keyFileDocument(t)))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.KeyFile != "/var/lib/example/app-key.pem" {
+		t.Errorf("KeyFile = %q, want the path of the file", got.KeyFile)
+	}
+	if got.Bitwarden != nil || got.BootstrapTokenPath != "" {
+		t.Errorf("Bitwarden = %+v, BootstrapTokenPath = %q, want none", got.Bitwarden, got.BootstrapTokenPath)
+	}
+}
+
+func TestLoadReadsTheBitwardenSource(t *testing.T) {
+	got, err := loadString(t, validFile)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.KeyFile != "" || got.Bitwarden == nil {
+		t.Errorf("KeyFile = %q, Bitwarden = %v, want the Bitwarden source alone", got.KeyFile, got.Bitwarden)
+	}
+}
+
+func TestLoadRefusesBothSourcesOrNone(t *testing.T) {
+	both := document(t)
+	both["key_file"] = "/var/lib/example/app-key.pem"
+	// Without the token path, only the pair of sources is wrong.
+	delete(both, "bootstrap_token_path")
+	neither := keyFileDocument(t)
+	delete(neither, "key_file")
+	for name, tree := range map[string]map[string]any{"both": both, "neither": neither} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), "bitwarden") || !strings.Contains(err.Error(), "key_file") {
+				t.Fatalf("Load error = %v, want one naming bitwarden and key_file", err)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesAnInvalidKeyFile(t *testing.T) {
+	for name, value := range map[string]any{"relative": "keys/app.pem", "empty": "", "not a string": 3} {
+		t.Run(name, func(t *testing.T) {
+			tree := keyFileDocument(t)
+			tree["key_file"] = value
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), "key_file") {
+				t.Fatalf("Load error = %v, want one naming key_file", err)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesABootstrapTokenPathWithKeyFile(t *testing.T) {
+	tree := keyFileDocument(t)
+	tree["bootstrap_token_path"] = "/etc/example/bootstrap-token"
+	_, err := loadString(t, encode(t, tree))
+	if err == nil || !strings.Contains(err.Error(), "bootstrap_token_path") {
+		t.Fatalf("Load error = %v, want one naming bootstrap_token_path", err)
 	}
 }

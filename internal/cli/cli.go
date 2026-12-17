@@ -53,6 +53,8 @@ type Dependencies struct {
 	ListenMetrics func(address string) (net.Listener, error)
 	FetchKey      func(ctx context.Context, bwsPath string, token credentials.Token, secretID string) (credentials.Key, error)
 	LoadToken     func(path string) (credentials.Token, error)
+	// ReadKeyFile reads the App key from the file of the key_file field.
+	ReadKeyFile func(path string) (credentials.Key, error)
 	// Executable returns the path of the current executable.
 	Executable func() (string, error)
 	// EvalSymlinks resolves the executable path.
@@ -104,6 +106,7 @@ func DefaultDependencies() Dependencies {
 		ListenMetrics: metrics.Listen,
 		FetchKey:      credentials.FetchKey,
 		LoadToken:     credentials.LoadToken,
+		ReadKeyFile:   credentials.ReadKeyFile,
 		Executable:    os.Executable,
 		EvalSymlinks:  filepath.EvalSymlinks,
 		UserHomeDir:   os.UserHomeDir,

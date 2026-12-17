@@ -15,6 +15,7 @@ import (
 	"github.com/actions/scaleset/listener"
 
 	"github.com/arcorbis/action-runner-scaler/internal/config"
+	"github.com/arcorbis/action-runner-scaler/internal/credentials"
 	"github.com/arcorbis/action-runner-scaler/internal/github"
 	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/metrics"
@@ -107,14 +108,10 @@ func (e *endpoint) stop() error {
 	return e.err
 }
 
-// serveClasses reads the key, ensures the scale sets and serves every class until ctx ends or a class fails.
+// serveClasses reads the key from its source, ensures the scale sets and serves every class until ctx ends or a class fails.
 // registry is nil without a metrics object.
 func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, logger *slog.Logger, registry *metrics.Registry) error {
-	token, err := deps.LoadToken(cfg.BootstrapTokenPath)
-	if err != nil {
-		return err
-	}
-	key, err := deps.FetchKey(ctx, cfg.Bitwarden.BwsPath, token, cfg.Bitwarden.SecretID)
+	key, err := readKey(ctx, cfg, deps)
 	if err != nil {
 		return err
 	}
@@ -161,6 +158,18 @@ func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, log
 	return serve(ctx, logger, backends, func(ctx context.Context, b backend) error {
 		return serveClass(ctx, b, sets[b.class.Name], cfg, deps, client, pool, logger, registry)
 	})
+}
+
+// readKey reads the App key from the file of the configuration, else from Bitwarden with the bootstrap token.
+func readKey(ctx context.Context, cfg config.Config, deps Dependencies) (credentials.Key, error) {
+	if cfg.KeyFile != "" {
+		return deps.ReadKeyFile(cfg.KeyFile)
+	}
+	token, err := deps.LoadToken(cfg.BootstrapTokenPath)
+	if err != nil {
+		return credentials.Key{}, err
+	}
+	return deps.FetchKey(ctx, cfg.Bitwarden.BwsPath, token, cfg.Bitwarden.SecretID)
 }
 
 // backend is how one class of the host runs its runners.
