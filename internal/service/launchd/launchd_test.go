@@ -41,6 +41,14 @@ func TestRestartCommands(t *testing.T) {
 	}
 }
 
+func TestWaitCommand(t *testing.T) {
+	got := launchd.WaitCommand(501)
+	want := []string{"launchctl", "print", "gui/501/io.github.arcorbis.action-runner-scaler"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("WaitCommand = %v, want %v", got, want)
+	}
+}
+
 func TestCheckCommands(t *testing.T) {
 	got, err := launchd.CheckCommands(501)
 	want := [][]string{{"launchctl", "print", "gui/501/io.github.arcorbis.action-runner-scaler"}}

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/arcorbis/action-runner-scaler/internal/service"
+	"github.com/arcorbis/action-runner-scaler/internal/service/launchd"
 )
 
 // updateService replaces the running binary with a verified release and restarts the service.
@@ -75,6 +77,9 @@ func updateService(ctx context.Context, args []string, deps Dependencies, stderr
 	if err != nil {
 		return fmt.Errorf("the binary is installed but the service did not restart: %w", err)
 	}
+	if deps.GOOS == "darwin" {
+		return restartLaunchd(ctx, deps, commands[0], commands[1])
+	}
 	for i, command := range commands {
 		if err := deps.RunCommand(ctx, command[0], command[1:]...); err != nil {
 			pending := make([]string, 0, len(commands)-i)
@@ -85,6 +90,42 @@ func updateService(ctx context.Context, args []string, deps Dependencies, stderr
 		}
 	}
 	return nil
+}
+
+// restartLaunchd boots the agent out, waits until launchd has unloaded it, then boots it in again.
+// launchd can still hold the agent after bootout returns, and a bootstrap run then fails, so bootstrap is retried.
+func restartLaunchd(ctx context.Context, deps Dependencies, bootout, bootstrap []string) error {
+	bootstrapLine := strings.Join(bootstrap, " ")
+	if err := deps.RunCommand(ctx, bootout[0], bootout[1:]...); err != nil {
+		return fmt.Errorf("the binary is installed but the service did not restart; run %q: %w",
+			strings.Join(bootout, " ")+" && "+bootstrapLine, err)
+	}
+	wait := launchd.WaitCommand(deps.Getuid())
+	for waited := time.Duration(0); ; waited += launchd.PollInterval {
+		// A failed print means launchd no longer holds the agent.
+		if err := deps.RunCommand(ctx, wait[0], wait[1:]...); err != nil {
+			break
+		}
+		if waited >= launchd.UnloadWait {
+			return fmt.Errorf("the binary is installed but the service did not restart: the agent did not unload within %s; run %q",
+				launchd.UnloadWait, bootstrapLine)
+		}
+		if err := deps.Sleep(ctx, launchd.PollInterval); err != nil {
+			return fmt.Errorf("wait for the agent to unload: %w", err)
+		}
+	}
+	for try := 1; ; try++ {
+		err := deps.RunCommand(ctx, bootstrap[0], bootstrap[1:]...)
+		if err == nil {
+			return nil
+		}
+		if try == launchd.BootstrapTries {
+			return fmt.Errorf("the binary is installed but the service did not restart; run %q: %w", bootstrapLine, err)
+		}
+		if err := deps.Sleep(ctx, launchd.BootstrapRetryDelay); err != nil {
+			return fmt.Errorf("retry the bootstrap: %w", err)
+		}
+	}
 }
 
 // checkRestart proves with read-only checks that this user can restart the service and returns the home directory.

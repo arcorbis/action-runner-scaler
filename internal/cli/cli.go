@@ -81,6 +81,8 @@ type Dependencies struct {
 	RunCommand func(ctx context.Context, name string, args ...string) error
 	// LookupEnv reads a variable of the environment of the process, such as OTEL_RESOURCE_ATTRIBUTES.
 	LookupEnv func(name string) (string, bool)
+	// Sleep waits for d or until ctx is done. Tests set it to a fake.
+	Sleep func(ctx context.Context, d time.Duration) error
 	// Getpid returns the process ID.
 	Getpid func() int
 	// Version is printed by the version command and names the service version in the log lines.
@@ -130,7 +132,20 @@ func DefaultDependencies() Dependencies {
 			return exec.CommandContext(ctx, name, args...).Run()
 		},
 		Getuid:  os.Getuid,
+		Sleep:   sleep,
 		Version: "dev",
+	}
+}
+
+// sleep waits for d or until ctx is done, and returns the error of ctx in that case.
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
