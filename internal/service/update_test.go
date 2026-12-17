@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/arcorbis/action-runner-scaler/internal/service"
+	"github.com/arcorbis/action-runner-scaler/internal/service/launchd"
+	"github.com/arcorbis/action-runner-scaler/internal/service/systemd"
 )
 
 const testRepo = "/repos/arcorbis/action-runner-scaler"
@@ -374,5 +376,96 @@ func TestRestartCommands(t *testing.T) {
 	}
 	if _, err = service.RestartCommands("windows", 0, "/"); err == nil {
 		t.Error("windows accepted")
+	}
+}
+
+func TestRestartChecks(t *testing.T) {
+	got, err := service.RestartChecks("darwin", 501, "/Users/tim")
+	want := [][]string{{"launchctl", "print", "gui/501/io.github.arcorbis.action-runner-scaler"}}
+	if err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("darwin = %v %v, want %v", got, err, want)
+	}
+	got, err = service.RestartChecks("linux", 1000, "/home/tim")
+	want = [][]string{{"systemctl", "--user", "cat", "action-runner-scaler.service"}}
+	if err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("linux = %v %v, want %v", got, err, want)
+	}
+	if got, err = service.RestartChecks("linux", 0, "/root"); err != nil || len(got) != 1 {
+		t.Errorf("linux root = %v %v, want the command", got, err)
+	}
+	if got, err = service.RestartChecks("darwin", 0, "/var/root"); err == nil || got != nil || !strings.Contains(err.Error(), "root") {
+		t.Errorf("darwin root = %v %v, want a refusal", got, err)
+	}
+	if got, err = service.RestartChecks("windows", 501, "/"); err == nil || got != nil {
+		t.Errorf("windows = %v %v, want an error", got, err)
+	}
+}
+
+func TestCheckServiceFile(t *testing.T) {
+	for _, tc := range []struct {
+		goos string
+		path func(home string) string
+	}{
+		{"darwin", launchd.Path},
+		{"linux", systemd.Path},
+	} {
+		home := t.TempDir()
+		if err := service.CheckServiceFile(tc.goos, home); err == nil {
+			t.Errorf("%s: missing file accepted", tc.goos)
+		}
+		path := tc.path(home)
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := service.CheckServiceFile(tc.goos, home); err == nil {
+			t.Errorf("%s: directory accepted", tc.goos)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := service.CheckServiceFile(tc.goos, home); err != nil {
+			t.Errorf("%s: %v", tc.goos, err)
+		}
+		if os.Getuid() != 0 {
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := service.CheckServiceFile(tc.goos, home); err == nil {
+				t.Errorf("%s: unreadable file accepted", tc.goos)
+			}
+		}
+	}
+	if err := service.CheckServiceFile("windows", t.TempDir()); err == nil {
+		t.Error("windows accepted")
+	}
+}
+
+func TestServiceFilePath(t *testing.T) {
+	for goos, want := range map[string]string{
+		"darwin": "/h/Library/LaunchAgents/io.github.arcorbis.action-runner-scaler.plist",
+		"linux":  "/h/.config/systemd/user/action-runner-scaler.service",
+	} {
+		if got, err := service.ServiceFilePath(goos, "/h"); err != nil || got != want {
+			t.Errorf("%s = %q %v, want %q", goos, got, err, want)
+		}
+	}
+	if _, err := service.ServiceFilePath("windows", "/h"); err == nil {
+		t.Error("windows accepted")
+	}
+}
+
+func TestValidVersion(t *testing.T) {
+	for _, ok := range []string{"", "v1.2.3", "v0.0.10"} {
+		if err := service.ValidVersion(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"1.2.3", "latest", "v1.2", "v1.2.3-rc1"} {
+		if err := service.ValidVersion(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
 	}
 }

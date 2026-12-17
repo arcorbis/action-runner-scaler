@@ -18,6 +18,8 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/root"
 
 	"github.com/arcorbis/action-runner-scaler/internal/cli"
+	"github.com/arcorbis/action-runner-scaler/internal/service/launchd"
+	"github.com/arcorbis/action-runner-scaler/internal/service/systemd"
 )
 
 type fakeProvenance struct{ err error }
@@ -28,6 +30,7 @@ type updateHarness struct {
 	t        *testing.T
 	server   *httptest.Server
 	path     string
+	home     string
 	stdout   bytes.Buffer
 	stderr   bytes.Buffer
 	deps     cli.Dependencies
@@ -75,6 +78,15 @@ func newUpdateHarness(t *testing.T, tag, goos, goarch string) *updateHarness {
 	if err := os.Symlink(h.path, link); err != nil {
 		t.Fatal(err)
 	}
+	h.home = t.TempDir()
+	for _, file := range []string{launchd.Path(h.home), systemd.Path(h.home)} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("unit"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h.deps = cli.Dependencies{
 		HTTPClient:   h.server.Client(),
 		APIBase:      h.server.URL,
@@ -83,7 +95,7 @@ func newUpdateHarness(t *testing.T, tag, goos, goarch string) *updateHarness {
 		GOOS:         goos,
 		GOARCH:       goarch,
 		Getuid:       func() int { return 501 },
-		UserHomeDir:  func() (string, error) { return "/Users/tim", nil },
+		UserHomeDir:  func() (string, error) { return h.home, nil },
 		Version:      "v1.0.0",
 		Stdout:       &h.stdout,
 		Provenance:   fakeProvenance{},
@@ -123,8 +135,9 @@ func TestUpdateDarwin(t *testing.T) {
 		t.Errorf("binary = %q, want the new one behind the symlink", got)
 	}
 	want := []string{
+		"launchctl print gui/501/io.github.arcorbis.action-runner-scaler",
 		"launchctl bootout gui/501/io.github.arcorbis.action-runner-scaler",
-		"launchctl bootstrap gui/501 /Users/tim/Library/LaunchAgents/io.github.arcorbis.action-runner-scaler.plist",
+		"launchctl bootstrap gui/501 " + launchd.Path(h.home),
 	}
 	if fmt.Sprint(h.commands) != fmt.Sprint(want) {
 		t.Errorf("commands = %v, want %v", h.commands, want)
@@ -136,7 +149,8 @@ func TestUpdateLinux(t *testing.T) {
 	if err := h.run(); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"systemctl --user restart action-runner-scaler.service"}; fmt.Sprint(h.commands) != fmt.Sprint(want) {
+	want := []string{"systemctl --user cat action-runner-scaler.service", "systemctl --user restart action-runner-scaler.service"}
+	if fmt.Sprint(h.commands) != fmt.Sprint(want) {
 		t.Errorf("commands = %v, want %v", h.commands, want)
 	}
 }
@@ -151,6 +165,78 @@ func TestUpdateNoRestart(t *testing.T) {
 	}
 	if got := h.stdout.String(); got != "updated v1.0.0 -> v1.1.0\n" {
 		t.Errorf("stdout = %q", got)
+	}
+}
+
+func TestUpdateNoRestartSkipsChecks(t *testing.T) {
+	h := newUpdateHarness(t, "v1.1.0", "darwin", "arm64")
+	h.restart, h.failOn = errors.New("refused"), "launchctl"
+	h.deps.Getuid = func() int { return 0 }
+	if err := os.Remove(launchd.Path(h.home)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.run("--no-restart"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.commands) != 0 || h.binary() != "new binary" {
+		t.Errorf("commands = %v, binary = %q", h.commands, h.binary())
+	}
+}
+
+// requireNothingInstalled checks that a refused check left the binary and the network untouched.
+func (h *updateHarness) requireNothingInstalled(err error, wants ...string) {
+	h.t.Helper()
+	if err == nil {
+		h.t.Fatal("failed check ignored")
+	}
+	for _, want := range append(wants, "nothing installed") {
+		if !strings.Contains(err.Error(), want) {
+			h.t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	if h.binary() != "old binary" || len(h.paths) != 0 || h.stdout.Len() != 0 {
+		h.t.Errorf("binary = %q, requests = %v, stdout = %q", h.binary(), h.paths, h.stdout.String())
+	}
+}
+
+func TestUpdateCheckCommandFailure(t *testing.T) {
+	for _, tc := range []struct{ goos, goarch, command string }{
+		{"darwin", "arm64", "launchctl print gui/501/io.github.arcorbis.action-runner-scaler"},
+		{"linux", "amd64", "systemctl --user cat action-runner-scaler.service"},
+	} {
+		h := newUpdateHarness(t, "v1.1.0", tc.goos, tc.goarch)
+		h.restart, h.failOn = errors.New("exit status 113"), tc.command
+		err := h.run()
+		h.requireNothingInstalled(err, tc.command, "exit status 113")
+		if len(h.commands) != 1 {
+			t.Errorf("%s: commands = %v, want only the check", tc.goos, h.commands)
+		}
+	}
+}
+
+func TestUpdateServiceFileMissing(t *testing.T) {
+	for _, tc := range []struct{ goos, goarch string }{{"darwin", "arm64"}, {"linux", "amd64"}} {
+		h := newUpdateHarness(t, "v1.1.0", tc.goos, tc.goarch)
+		file := launchd.Path(h.home)
+		if tc.goos == "linux" {
+			file = systemd.Path(h.home)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		h.requireNothingInstalled(h.run(), file)
+		if len(h.commands) != 0 {
+			t.Errorf("%s: commands = %v, want none", tc.goos, h.commands)
+		}
+	}
+}
+
+func TestUpdateRefusesRootOnDarwin(t *testing.T) {
+	h := newUpdateHarness(t, "v1.1.0", "darwin", "arm64")
+	h.deps.Getuid = func() int { return 0 }
+	h.requireNothingInstalled(h.run(), "root")
+	if len(h.commands) != 0 {
+		t.Errorf("commands = %v, want none", h.commands)
 	}
 }
 
@@ -175,8 +261,8 @@ func TestUpdateAlreadyCurrent(t *testing.T) {
 	if got := h.stdout.String(); got != "already at v1.0.0\n" {
 		t.Errorf("stdout = %q", got)
 	}
-	if len(h.commands) != 0 || h.binary() != "old binary" {
-		t.Errorf("commands = %v, binary = %q, want neither a restart nor a change", h.commands, h.binary())
+	if want := []string{"systemctl --user cat action-runner-scaler.service"}; fmt.Sprint(h.commands) != fmt.Sprint(want) || h.binary() != "old binary" {
+		t.Errorf("commands = %v, binary = %q, want only the check and no change", h.commands, h.binary())
 	}
 }
 
@@ -190,14 +276,14 @@ func TestUpdateBootoutFailure(t *testing.T) {
 	for _, want := range []string{
 		"installed", "did not restart", "exit status 113",
 		"launchctl bootout gui/501/io.github.arcorbis.action-runner-scaler",
-		"launchctl bootstrap gui/501 /Users/tim/Library/LaunchAgents/io.github.arcorbis.action-runner-scaler.plist",
+		"launchctl bootstrap gui/501 " + launchd.Path(h.home),
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
 	}
-	if len(h.commands) != 1 {
-		t.Errorf("commands = %v, want only the bootout", h.commands)
+	if len(h.commands) != 2 {
+		t.Errorf("commands = %v, want the check and the bootout", h.commands)
 	}
 	if h.binary() != "new binary" {
 		t.Error("binary was not installed")
@@ -214,7 +300,7 @@ func TestUpdateBootstrapFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("restart failure ignored")
 	}
-	for _, want := range []string{"installed", "did not restart", "exit status 5", "launchctl bootstrap gui/501 /Users/tim/Library/LaunchAgents/io.github.arcorbis.action-runner-scaler.plist"} {
+	for _, want := range []string{"installed", "did not restart", "exit status 5", "launchctl bootstrap gui/501 " + launchd.Path(h.home)} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -222,17 +308,15 @@ func TestUpdateBootstrapFailure(t *testing.T) {
 	if strings.Contains(err.Error(), "bootout") {
 		t.Errorf("error %q names the bootout that succeeded", err)
 	}
-	if len(h.commands) != 2 {
-		t.Errorf("commands = %v, want both", h.commands)
+	if len(h.commands) != 3 {
+		t.Errorf("commands = %v, want the check and both", h.commands)
 	}
 }
 
 func TestUpdateUnsupportedOS(t *testing.T) {
 	h := newUpdateHarness(t, "v1.1.0", "windows", "amd64")
 	err := h.run()
-	if err == nil || !strings.Contains(err.Error(), "did not restart") {
-		t.Fatalf("error = %v", err)
-	}
+	h.requireNothingInstalled(err, "windows")
 	if len(h.commands) != 0 {
 		t.Errorf("commands = %v, want none", h.commands)
 	}
@@ -245,7 +329,7 @@ func TestUpdateProvenanceFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("error = %v", err)
 	}
-	if h.binary() != "old binary" || len(h.commands) != 0 || h.stdout.Len() != 0 {
+	if h.binary() != "old binary" || len(h.commands) != 1 || h.stdout.Len() != 0 {
 		t.Errorf("binary = %q, commands = %v, stdout = %q", h.binary(), h.commands, h.stdout.String())
 	}
 }
@@ -278,7 +362,7 @@ func TestUpdateArguments(t *testing.T) {
 		if err := h.run(args...); err == nil {
 			t.Errorf("args %v accepted", args)
 		}
-		if len(h.paths) != 0 || len(h.commands) != 0 {
+		if len(h.paths) != 0 || len(h.commands) != 0 || h.binary() != "old binary" {
 			t.Errorf("args %v: requests %v, commands %v", args, h.paths, h.commands)
 		}
 	}

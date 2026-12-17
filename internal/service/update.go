@@ -13,6 +13,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/arcorbis/action-runner-scaler/internal/service/launchd"
+	"github.com/arcorbis/action-runner-scaler/internal/service/systemd"
 )
 
 const (
@@ -86,26 +89,62 @@ func AssetName(goos, goarch string) string {
 
 // RestartCommands returns the commands that restart the service of the platform, in the order to run them.
 // Each command is its name followed by its arguments.
-// On macOS the agent is unloaded and loaded again: launchd keeps the code requirement of the binary it loaded and refuses a replaced binary on kickstart.
 func RestartCommands(goos string, uid int, home string) ([][]string, error) {
 	switch goos {
 	case "darwin":
-		domain := fmt.Sprintf("gui/%d", uid)
-		return [][]string{
-			{"launchctl", "bootout", domain + "/" + LaunchAgentLabel},
-			{"launchctl", "bootstrap", domain, LaunchAgentPath(home)},
-		}, nil
+		return launchd.RestartCommands(uid, home), nil
 	case "linux":
-		return [][]string{{"systemctl", "--user", "restart", SystemdUnitName}}, nil
+		return systemd.RestartCommands(), nil
+	default:
+		return nil, fmt.Errorf("unsupported operating system %q", goos)
 	}
-	return nil, fmt.Errorf("unsupported operating system %q", goos)
+}
+
+// RestartChecks returns the read-only commands that succeed only when the current user can manage the service, in the order to run them.
+func RestartChecks(goos string, uid int, home string) ([][]string, error) {
+	switch goos {
+	case "darwin":
+		return launchd.CheckCommands(uid)
+	case "linux":
+		return systemd.CheckCommands(), nil
+	default:
+		return nil, fmt.Errorf("unsupported operating system %q", goos)
+	}
+}
+
+// CheckServiceFile checks that the plist or the unit file of the service is a regular file that this process can read.
+func CheckServiceFile(goos, home string) error {
+	path, err := ServiceFilePath(goos, home)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("service file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("service file %s is not a regular file", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("service file: %w", err)
+	}
+	return file.Close()
+}
+
+// ValidVersion checks that a requested release tag is empty, which selects the latest release, or of the form vX.Y.Z.
+func ValidVersion(version string) error {
+	if version != "" && !versionPattern.MatchString(version) {
+		return fmt.Errorf("version %q is not of the form vX.Y.Z", version)
+	}
+	return nil
 }
 
 // Update installs the requested release over the target binary after it checked the checksum and the provenance.
 // Any failure leaves the target unchanged and removes the temporary file.
 func Update(ctx context.Context, cfg UpdateConfig) (UpdateResult, error) {
-	if cfg.Requested != "" && !versionPattern.MatchString(cfg.Requested) {
-		return UpdateResult{}, fmt.Errorf("version %q is not of the form vX.Y.Z", cfg.Requested)
+	if err := ValidVersion(cfg.Requested); err != nil {
+		return UpdateResult{}, err
 	}
 	maxBinary, maxSums := cfg.MaxBinaryBytes, cfg.MaxSumsBytes
 	if maxBinary == 0 {

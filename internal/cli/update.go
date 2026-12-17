@@ -27,6 +27,9 @@ func updateService(ctx context.Context, args []string, deps Dependencies, stderr
 		return fmt.Errorf("update takes no argument, got %q", flags.Arg(0))
 	}
 
+	if err := service.ValidVersion(*version); err != nil {
+		return err
+	}
 	binary, err := deps.Executable()
 	if err != nil {
 		return fmt.Errorf("locate the executable: %w", err)
@@ -38,6 +41,12 @@ func updateService(ctx context.Context, args []string, deps Dependencies, stderr
 	provenance := deps.Provenance
 	if provenance == nil {
 		provenance = &service.Sigstore{Client: deps.HTTPClient, APIBase: deps.APIBase, Version: deps.Version, Trust: deps.TrustedMaterial}
+	}
+	var home string
+	if !*noRestart {
+		if home, err = checkRestart(ctx, deps); err != nil {
+			return fmt.Errorf("nothing installed: the service cannot be restarted by this user: %w", err)
+		}
 	}
 	result, err := service.Update(ctx, service.UpdateConfig{
 		Client:     deps.HTTPClient,
@@ -62,10 +71,6 @@ func updateService(ctx context.Context, args []string, deps Dependencies, stderr
 	if *noRestart {
 		return nil
 	}
-	home, err := deps.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("the binary is installed but the service did not restart: locate the home directory: %w", err)
-	}
 	commands, err := service.RestartCommands(deps.GOOS, deps.Getuid(), home)
 	if err != nil {
 		return fmt.Errorf("the binary is installed but the service did not restart: %w", err)
@@ -80,4 +85,25 @@ func updateService(ctx context.Context, args []string, deps Dependencies, stderr
 		}
 	}
 	return nil
+}
+
+// checkRestart proves with read-only checks that this user can restart the service and returns the home directory.
+func checkRestart(ctx context.Context, deps Dependencies) (string, error) {
+	home, err := deps.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("locate the home directory: %w", err)
+	}
+	checks, err := service.RestartChecks(deps.GOOS, deps.Getuid(), home)
+	if err != nil {
+		return "", err
+	}
+	if err := service.CheckServiceFile(deps.GOOS, home); err != nil {
+		return "", err
+	}
+	for _, check := range checks {
+		if err := deps.RunCommand(ctx, check[0], check[1:]...); err != nil {
+			return "", fmt.Errorf("%q: %w", strings.Join(check, " "), err)
+		}
+	}
+	return home, nil
 }
