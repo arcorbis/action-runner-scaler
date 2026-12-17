@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/arcorbis/action-runner-scaler/compare/v1.5.0...v1.5.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **service:** reload the launch agent after an update ([#132](https://github.com/arcorbis/action-runner-scaler/issues/132)) ([33388e3](https://github.com/arcorbis/action-runner-scaler/commit/33388e35f1abb99a97fcf9faa1be95fe283c305a))
+
 ## [1.5.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.4.0...v1.5.0) (2026-12-17)
 
 
