@@ -22,8 +22,7 @@ const validFile = `{
   "image": "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "classes": {"small": 4, "large": 1},
   "github_app": {"client_id": "Iv1.0123456789abcdef", "installation_id": 4242},
-  "bitwarden": {"secret_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "bws_path": "/opt/example/bin/bws"},
-  "bootstrap_token_path": "/etc/example/bootstrap-token",
+  "key_file": "/var/lib/example/app-key.pem",
   "podman": {
     "path": "/opt/example/bin/podman",
     "environment": ["PATH=/usr/bin:/bin", "HOME=/home/runner"],
@@ -97,15 +96,14 @@ func TestLoadReadsEveryField(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	want := config.Config{
-		OrganizationURL:    "https://github.com/example-org",
-		RunnerGroup:        "default",
-		Host:               "lab-1",
-		Architecture:       runner.ARM64,
-		Image:              "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		Classes:            map[runner.ClassName]int{"small": 4, "large": 1},
-		GitHubApp:          config.GitHubApp{ClientID: "Iv1.0123456789abcdef", InstallationID: 4242},
-		Bitwarden:          &config.Bitwarden{SecretID: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", BwsPath: "/opt/example/bin/bws"},
-		BootstrapTokenPath: "/etc/example/bootstrap-token",
+		OrganizationURL: "https://github.com/example-org",
+		RunnerGroup:     "default",
+		Host:            "lab-1",
+		Architecture:    runner.ARM64,
+		Image:           "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Classes:         map[runner.ClassName]int{"small": 4, "large": 1},
+		GitHubApp:       config.GitHubApp{ClientID: "Iv1.0123456789abcdef", InstallationID: 4242},
+		KeyFile:         "/var/lib/example/app-key.pem",
 		Podman: config.Podman{
 			Path:             "/opt/example/bin/podman",
 			Environment:      []string{"PATH=/usr/bin:/bin", "HOME=/home/runner"},
@@ -290,7 +288,7 @@ func TestLoadAcceptsTheBoundsOfTheMacOSBackend(t *testing.T) {
 }
 
 func TestLoadRefusesUnknownFields(t *testing.T) {
-	for _, path := range []string{"extra", "github_app.extra", "bitwarden.extra", "podman.extra", "macos.extra", "metrics.extra"} {
+	for _, path := range []string{"extra", "github_app.extra", "podman.extra", "macos.extra", "metrics.extra"} {
 		t.Run(path, func(t *testing.T) {
 			tree := document(t)
 			object, key := at(t, tree, path)
@@ -307,8 +305,7 @@ func TestLoadRefusesAMissingRequiredField(t *testing.T) {
 	paths := []string{
 		"organization_url", "runner_group", "host", "architecture", "image", "classes",
 		"github_app", "github_app.client_id", "github_app.installation_id",
-		"bitwarden", "bitwarden.secret_id", "bitwarden.bws_path",
-		"bootstrap_token_path", "podman", "podman.path", "podman.environment",
+		"key_file", "podman", "podman.path", "podman.environment",
 		"runner_idle_delay", "macos.max_runners", "macos.tart_path", "macos.ssh_path", "macos.ssh_key_path",
 		"macos.image", "macos.guest_user", "macos.boot_timeout",
 	}
@@ -328,8 +325,7 @@ func TestLoadRefusesAMissingRequiredField(t *testing.T) {
 func TestLoadRefusesAnEmptyRequiredField(t *testing.T) {
 	paths := []string{
 		"organization_url", "runner_group", "host", "architecture", "image",
-		"github_app.client_id", "bitwarden.secret_id", "bitwarden.bws_path",
-		"bootstrap_token_path", "podman.path", "runner_idle_delay", "macos.tart_path", "macos.ssh_path",
+		"github_app.client_id", "key_file", "podman.path", "runner_idle_delay", "macos.tart_path", "macos.ssh_path",
 		"macos.ssh_key_path", "macos.image", "macos.guest_user", "macos.boot_timeout",
 	}
 	for _, path := range paths {
@@ -352,8 +348,6 @@ func TestLoadRefusesAnInvalidValue(t *testing.T) {
 		value any
 		want  string
 	}{
-		{"relative bws path", "bitwarden.bws_path", "bin/bws", "bws_path"},
-		{"relative token path", "bootstrap_token_path", "token", "bootstrap_token_path"},
 		{"relative podman path", "podman.path", "podman", "podman.path"},
 		{"unknown architecture", "architecture", "ARM", "architecture"},
 		{"lower case architecture", "architecture", "arm64", "architecture"},
@@ -372,7 +366,6 @@ func TestLoadRefusesAnInvalidValue(t *testing.T) {
 		{"upper case host", "host", "Lab-1", "host"},
 		{"host with a dot", "host", "lab.1", "host"},
 		{"host too long for a name", "host", strings.Repeat("a", 60), "host"},
-		{"secret id not a UUID", "bitwarden.secret_id", "invented", "secret_id"},
 		{"zero installation id", "github_app.installation_id", 0, "installation_id"},
 		{"negative installation id", "github_app.installation_id", -3, "installation_id"},
 		{"empty environment", "podman.environment", []any{}, "environment"},
@@ -572,74 +565,51 @@ func TestREADMEExampleLoads(t *testing.T) {
 	}
 }
 
-// keyFileDocument is the valid file with key_file in place of bitwarden and bootstrap_token_path.
-func keyFileDocument(t *testing.T) map[string]any {
-	t.Helper()
-	tree := document(t)
-	delete(tree, "bitwarden")
-	delete(tree, "bootstrap_token_path")
-	tree["key_file"] = "/var/lib/example/app-key.pem"
-	return tree
-}
-
-func TestLoadReadsTheKeyFileSource(t *testing.T) {
-	got, err := loadString(t, encode(t, keyFileDocument(t)))
+func TestLoadReadsTheKeyFile(t *testing.T) {
+	got, err := loadString(t, validFile)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if got.KeyFile != "/var/lib/example/app-key.pem" {
 		t.Errorf("KeyFile = %q, want the path of the file", got.KeyFile)
 	}
-	if got.Bitwarden != nil || got.BootstrapTokenPath != "" {
-		t.Errorf("Bitwarden = %+v, BootstrapTokenPath = %q, want none", got.Bitwarden, got.BootstrapTokenPath)
-	}
 }
 
-func TestLoadReadsTheBitwardenSource(t *testing.T) {
-	got, err := loadString(t, validFile)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
+func TestLoadRefusesTheRemovedBitwardenFields(t *testing.T) {
+	removed := map[string]any{
+		"bitwarden":            map[string]any{"secret_id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "bws_path": "/opt/example/bin/bws"},
+		"bootstrap_token_path": "/etc/example/bootstrap-token",
 	}
-	if got.KeyFile != "" || got.Bitwarden == nil {
-		t.Errorf("KeyFile = %q, Bitwarden = %v, want the Bitwarden source alone", got.KeyFile, got.Bitwarden)
-	}
-}
-
-func TestLoadRefusesBothSourcesOrNone(t *testing.T) {
-	both := document(t)
-	both["key_file"] = "/var/lib/example/app-key.pem"
-	// Without the token path, only the pair of sources is wrong.
-	delete(both, "bootstrap_token_path")
-	neither := keyFileDocument(t)
-	delete(neither, "key_file")
-	for name, tree := range map[string]map[string]any{"both": both, "neither": neither} {
-		t.Run(name, func(t *testing.T) {
+	for field, value := range removed {
+		t.Run(field, func(t *testing.T) {
+			tree := document(t)
+			tree[field] = value
 			_, err := loadString(t, encode(t, tree))
-			if err == nil || !strings.Contains(err.Error(), "bitwarden") || !strings.Contains(err.Error(), "key_file") {
-				t.Fatalf("Load error = %v, want one naming bitwarden and key_file", err)
+			if err == nil || !strings.Contains(err.Error(), field) {
+				t.Fatalf("Load error = %v, want one naming %s", err, field)
 			}
 		})
+	}
+}
+
+func TestLoadRefusesAMissingKeyFile(t *testing.T) {
+	tree := document(t)
+	delete(tree, "key_file")
+	_, err := loadString(t, encode(t, tree))
+	if err == nil || !strings.Contains(err.Error(), "key_file") {
+		t.Fatalf("Load error = %v, want one naming key_file", err)
 	}
 }
 
 func TestLoadRefusesAnInvalidKeyFile(t *testing.T) {
 	for name, value := range map[string]any{"relative": "keys/app.pem", "empty": "", "not a string": 3} {
 		t.Run(name, func(t *testing.T) {
-			tree := keyFileDocument(t)
+			tree := document(t)
 			tree["key_file"] = value
 			_, err := loadString(t, encode(t, tree))
 			if err == nil || !strings.Contains(err.Error(), "key_file") {
 				t.Fatalf("Load error = %v, want one naming key_file", err)
 			}
 		})
-	}
-}
-
-func TestLoadRefusesABootstrapTokenPathWithKeyFile(t *testing.T) {
-	tree := keyFileDocument(t)
-	tree["bootstrap_token_path"] = "/etc/example/bootstrap-token"
-	_, err := loadString(t, encode(t, tree))
-	if err == nil || !strings.Contains(err.Error(), "bootstrap_token_path") {
-		t.Fatalf("Load error = %v, want one naming bootstrap_token_path", err)
 	}
 }

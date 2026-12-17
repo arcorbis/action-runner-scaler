@@ -50,7 +50,7 @@ const (
 )
 
 // canaries are the planted values that no line of a log may hold.
-var canaries = []string{jitSentinel, tokenSentinel, keyBody, hostLabel, homeCanary, messageCanary}
+var canaries = []string{jitSentinel, keyBody, hostLabel, homeCanary, messageCanary}
 
 // scriptedSession serves the messages of one job to the real listener, then blocks like an idle long poll.
 type scriptedSession struct {
@@ -223,20 +223,19 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		fake := recordingPodman(started)
 		client := scriptedClient{newFakeClient(), session}
 		deps := cli.Dependencies{
-			NewClient: func(scaleset.ClientWithGitHubAppConfig) (github.Client, error) { return client, nil },
+			NewClientWithJWTProvider: func(scaleset.ClientWithJWTProviderConfig, scaleset.JWTProvider) (github.Client, error) {
+				return client, nil
+			},
 			NewListener: func(session github.Session, config listener.Config) (github.Listener, error) {
 				return listener.New(session, config)
 			},
-			NewPodman: func(string, []string, *slog.Logger, podman.Recorder) (cli.Podman, error) { return fake, nil },
-			FetchKey: func(context.Context, string, credentials.Token, string) (credentials.Key, error) {
-				return credentials.Key{}, nil
-			},
-			LoadToken: credentials.LoadToken,
-			LookupEnv: func(string) (string, bool) { return "", false },
-			Getpid:    func() int { return 4242 },
-			Version:   "1.2.3",
+			NewPodman:   func(string, []string, *slog.Logger, podman.Recorder) (cli.Podman, error) { return fake, nil },
+			ReadKeyFile: credentials.ReadKeyFile,
+			LookupEnv:   func(string) (string, bool) { return "", false },
+			Getpid:      func() int { return 4242 },
+			Version:     "1.2.3",
 		}
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 2}, machineName)
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 2}, machineName)
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
 		var logs syncWriter
@@ -442,7 +441,9 @@ type repairingPodman struct {
 func logDependencies(fakeGitHub *fakeClient, session github.Session, fake *repairingPodman) cli.Dependencies {
 	client := scriptedClient{fakeGitHub, session}
 	return cli.Dependencies{
-		NewClient: func(scaleset.ClientWithGitHubAppConfig) (github.Client, error) { return client, nil },
+		NewClientWithJWTProvider: func(scaleset.ClientWithJWTProviderConfig, scaleset.JWTProvider) (github.Client, error) {
+			return client, nil
+		},
 		NewListener: func(session github.Session, config listener.Config) (github.Listener, error) {
 			return listener.New(session, config)
 		},
@@ -463,13 +464,10 @@ func logDependencies(fakeGitHub *fakeClient, session github.Session, fake *repai
 			fake.Repairer = real
 			return fake, nil
 		},
-		FetchKey: func(context.Context, string, credentials.Token, string) (credentials.Key, error) {
-			return credentials.Key{}, nil
-		},
-		LoadToken: credentials.LoadToken,
-		LookupEnv: func(string) (string, bool) { return "", false },
-		Getpid:    func() int { return 4242 },
-		Version:   "1.2.3",
+		ReadKeyFile: credentials.ReadKeyFile,
+		LookupEnv:   func(string) (string, bool) { return "", false },
+		Getpid:      func() int { return 4242 },
+		Version:     "1.2.3",
 	}
 }
 
@@ -480,7 +478,7 @@ func TestTheLogOfARunHoldsOnlyLinesOfTheStandard(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		session := channelSession{messages: make(chan *scaleset.RunnerScaleSetMessage)}
 		fake := &repairingPodman{Runtime: &runnertest.Runtime{}, Commands: &podmantest.Commands{State: podmantest.Stopped}}
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, machineName)
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, machineName)
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
 		logs := &syncWriter{target: &stderr}
@@ -560,17 +558,17 @@ func TestTheLogOfARunHoldsOnlyLinesOfTheStandard(t *testing.T) {
 	})
 }
 
-// TestAFailedRunEndsItsLogWithItsOnlyFatalLine fails a run after the bootstrap token is read.
+// TestAFailedRunEndsItsLogWithItsOnlyFatalLine fails a run after the key file is read.
 func TestAFailedRunEndsItsLogWithItsOnlyFatalLine(t *testing.T) {
-	h := newHarness(credentials.Key{})
-	token := writeToken(t)
-	h.fetchErr = fmt.Errorf("read the key with %s: %w", token, errors.New(messageCanary))
-	path := writeConfig(t, token, map[string]int{"small": 1}, "")
+	h := newHarness()
+	keyPath := writeKey(t, 0o600)
+	h.readErr = fmt.Errorf("read the key file %s: %w", keyPath, errors.New(messageCanary))
+	path := writeConfig(t, keyPath, map[string]int{"small": 1}, "")
 	var stderr bytes.Buffer
 	if code := cli.Main(context.Background(), []string{"run", "--config", path}, h.deps, &stderr); code != 1 {
 		t.Fatalf("exit code %d, want 1", code)
 	}
-	if h.fetchCall.Load() == 0 {
+	if h.readCalls.Load() == 0 {
 		t.Fatal("the run failed before it read the key: the test proves nothing")
 	}
 	records := loggingtest.CheckLines(t, stderr.String(), canaries...)
@@ -645,7 +643,9 @@ func TestAMacOSJobRunsInATartVMBesideAContainerJob(t *testing.T) {
 		macOS := channelSession{messages: make(chan *scaleset.RunnerScaleSetMessage)}
 		client := sessionsByScaleSet{newFakeClient(), map[int]github.Session{11: small, 14: macOS}}
 		deps := cli.Dependencies{
-			NewClient: func(scaleset.ClientWithGitHubAppConfig) (github.Client, error) { return client, nil },
+			NewClientWithJWTProvider: func(scaleset.ClientWithJWTProviderConfig, scaleset.JWTProvider) (github.Client, error) {
+				return client, nil
+			},
 			NewListener: func(session github.Session, config listener.Config) (github.Listener, error) {
 				return listener.New(session, config)
 			},
@@ -659,15 +659,12 @@ func TestAMacOSJobRunsInATartVMBesideAContainerJob(t *testing.T) {
 				runtime.Logger = logger
 				return runtime, nil
 			},
-			FetchKey: func(context.Context, string, credentials.Token, string) (credentials.Key, error) {
-				return credentials.Key{}, nil
-			},
-			LoadToken: credentials.LoadToken,
-			LookupEnv: func(string) (string, bool) { return "", false },
-			Getpid:    func() int { return 4242 },
-			Version:   "1.2.3",
+			ReadKeyFile: credentials.ReadKeyFile,
+			LookupEnv:   func(string) (string, bool) { return "", false },
+			Getpid:      func() int { return 4242 },
+			Version:     "1.2.3",
 		}
-		path := writeMacOSConfig(t, writeToken(t), map[string]int{"small": 1}, machineName)
+		path := writeMacOSConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, machineName)
 		ctx, cancel := context.WithCancel(context.Background())
 		var stderr bytes.Buffer
 		logs := &syncWriter{target: &stderr}

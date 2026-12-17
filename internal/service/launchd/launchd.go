@@ -7,10 +7,21 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Label is the launchd label of the service.
 const Label = "io.github.arcorbis.action-runner-scaler"
+
+// UnloadWait is the longest time an update waits for launchd to unload the agent after bootout.
+// PollInterval is the time between two checks of the agent.
+// BootstrapTries is the number of bootstrap runs, and BootstrapRetryDelay the time between two of them.
+const (
+	UnloadWait          = 10 * time.Second
+	PollInterval        = 500 * time.Millisecond
+	BootstrapTries      = 3
+	BootstrapRetryDelay = 2 * time.Second
+)
 
 // Path returns the path of the launch agent plist under a home directory.
 func Path(home string) string {
@@ -35,6 +46,11 @@ func RestartCommands(uid int, home string) [][]string {
 		{"launchctl", "bootout", domain + "/" + Label},
 		{"launchctl", "bootstrap", domain, Path(home)},
 	}
+}
+
+// WaitCommand returns the command that succeeds while launchd holds the agent in the GUI domain of a user.
+func WaitCommand(uid int) []string {
+	return []string{"launchctl", "print", fmt.Sprintf("gui/%d/%s", uid, Label)}
 }
 
 // CheckCommands returns the read-only commands that succeed only when the GUI domain of the user holds the loaded agent.

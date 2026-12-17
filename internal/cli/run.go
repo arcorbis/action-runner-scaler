@@ -108,11 +108,10 @@ func (e *endpoint) stop() error {
 	return e.err
 }
 
-// serveClasses reads the key from its source, ensures the scale sets and serves every class until ctx ends or a class fails.
+// serveClasses reads the key file once to refuse a bad key early, ensures the scale sets and serves every class until ctx ends or a class fails.
 // registry is nil without a metrics object.
 func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, logger *slog.Logger, registry *metrics.Registry) error {
-	key, err := readKey(ctx, cfg, deps)
-	if err != nil {
+	if err := readKey(cfg, deps); err != nil {
 		return err
 	}
 	backends, err := newBackends(cfg, deps, logger, registry)
@@ -129,7 +128,7 @@ func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, log
 	if err != nil {
 		return err
 	}
-	client, err := newClient(cfg, deps, key, logger)
+	client, err := newClient(cfg, deps, logger)
 	if err != nil {
 		return fmt.Errorf("create the GitHub client: %w", err)
 	}
@@ -152,38 +151,20 @@ func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, log
 	})
 }
 
-// newClient builds the GitHub client. With key_file, the client asks a provider that reads the file again at each App token.
-func newClient(cfg config.Config, deps Dependencies, key credentials.Key, logger *slog.Logger) (github.Client, error) {
-	systemInfo := scaleset.SystemInfo{System: systemName, Version: deps.Version, Subsystem: "listener"}
-	if cfg.KeyFile != "" {
-		provider := credentials.NewFileJWTProvider(cfg.GitHubApp.ClientID, cfg.KeyFile, deps.ReadKeyFile, logger)
-		return deps.NewClientWithJWTProvider(scaleset.ClientWithJWTProviderConfig{
-			GitHubConfigURL: cfg.OrganizationURL,
-			InstallationID:  cfg.GitHubApp.InstallationID,
-			SystemInfo:      systemInfo,
-		}, provider)
-	}
-	return deps.NewClient(scaleset.ClientWithGitHubAppConfig{
+// newClient builds the GitHub client. It asks a provider that reads key_file again at each App token.
+func newClient(cfg config.Config, deps Dependencies, logger *slog.Logger) (github.Client, error) {
+	provider := credentials.NewFileJWTProvider(cfg.GitHubApp.ClientID, cfg.KeyFile, deps.ReadKeyFile, logger)
+	return deps.NewClientWithJWTProvider(scaleset.ClientWithJWTProviderConfig{
 		GitHubConfigURL: cfg.OrganizationURL,
-		GitHubAppAuth: scaleset.GitHubAppAuth{
-			ClientID:       cfg.GitHubApp.ClientID,
-			InstallationID: cfg.GitHubApp.InstallationID,
-			PrivateKey:     key.Reveal(),
-		},
-		SystemInfo: systemInfo,
-	})
+		InstallationID:  cfg.GitHubApp.InstallationID,
+		SystemInfo:      scaleset.SystemInfo{System: systemName, Version: deps.Version, Subsystem: "listener"},
+	}, provider)
 }
 
-// readKey reads the App key from the file of the configuration, else from Bitwarden with the bootstrap token.
-func readKey(ctx context.Context, cfg config.Config, deps Dependencies) (credentials.Key, error) {
-	if cfg.KeyFile != "" {
-		return deps.ReadKeyFile(cfg.KeyFile)
-	}
-	token, err := deps.LoadToken(cfg.BootstrapTokenPath)
-	if err != nil {
-		return credentials.Key{}, err
-	}
-	return deps.FetchKey(ctx, cfg.Bitwarden.BwsPath, token, cfg.Bitwarden.SecretID)
+// readKey reads key_file, which fails the run at its start when the file is absent or holds no key.
+func readKey(cfg config.Config, deps Dependencies) error {
+	_, err := deps.ReadKeyFile(cfg.KeyFile)
+	return err
 }
 
 // backend is how one class of the host runs its runners.

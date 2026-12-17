@@ -41,8 +41,7 @@ type Podman interface {
 
 // Dependencies holds the constructors of everything outside the process, so that a test injects fakes.
 type Dependencies struct {
-	NewClient func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error)
-	// NewClientWithJWTProvider builds the client of a run with key_file, which signs through the provider.
+	// NewClientWithJWTProvider builds the client of a run, which signs through the provider.
 	NewClientWithJWTProvider func(config scaleset.ClientWithJWTProviderConfig, provider scaleset.JWTProvider) (github.Client, error)
 	NewListener              func(session github.Session, config listener.Config) (github.Listener, error)
 	// NewPodman builds the container runtime, which counts its failures in recorder.
@@ -53,8 +52,6 @@ type Dependencies struct {
 	NewMetrics func(config metrics.Config) *metrics.Registry
 	// ListenMetrics opens the listener of the metrics endpoint.
 	ListenMetrics func(address string) (net.Listener, error)
-	FetchKey      func(ctx context.Context, bwsPath string, token credentials.Token, secretID string) (credentials.Key, error)
-	LoadToken     func(path string) (credentials.Token, error)
 	// ReadKeyFile reads the App key from the file of the key_file field.
 	ReadKeyFile func(path string) (credentials.Key, error)
 	// Executable returns the path of the current executable.
@@ -81,6 +78,8 @@ type Dependencies struct {
 	RunCommand func(ctx context.Context, name string, args ...string) error
 	// LookupEnv reads a variable of the environment of the process, such as OTEL_RESOURCE_ATTRIBUTES.
 	LookupEnv func(name string) (string, bool)
+	// Sleep waits for d or until ctx is done. Tests set it to a fake.
+	Sleep func(ctx context.Context, d time.Duration) error
 	// Getpid returns the process ID.
 	Getpid func() int
 	// Version is printed by the version command and names the service version in the log lines.
@@ -89,10 +88,9 @@ type Dependencies struct {
 	Stdout io.Writer
 }
 
-// DefaultDependencies returns the constructors that reach GitHub, Bitwarden, podman and the file system of the current user.
+// DefaultDependencies returns the constructors that reach GitHub, podman and the file system of the current user.
 func DefaultDependencies() Dependencies {
 	return Dependencies{
-		NewClient:                github.NewClient,
 		NewClientWithJWTProvider: github.NewClientWithJWTProvider,
 		NewListener:              github.NewListener,
 		NewPodman: func(path string, environment []string, logger *slog.Logger, recorder podman.Recorder) (Podman, error) {
@@ -107,8 +105,6 @@ func DefaultDependencies() Dependencies {
 		NewTart:       newTart,
 		NewMetrics:    metrics.New,
 		ListenMetrics: metrics.Listen,
-		FetchKey:      credentials.FetchKey,
-		LoadToken:     credentials.LoadToken,
 		ReadKeyFile:   credentials.ReadKeyFile,
 		Executable:    os.Executable,
 		EvalSymlinks:  filepath.EvalSymlinks,
@@ -130,7 +126,20 @@ func DefaultDependencies() Dependencies {
 			return exec.CommandContext(ctx, name, args...).Run()
 		},
 		Getuid:  os.Getuid,
+		Sleep:   sleep,
 		Version: "dev",
+	}
+}
+
+// sleep waits for d or until ctx is done, and returns the error of ctx in that case.
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 

@@ -24,7 +24,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/arcorbis/action-runner-scaler/internal/cli"
-	"github.com/arcorbis/action-runner-scaler/internal/credentials"
 	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
 	"github.com/arcorbis/action-runner-scaler/internal/metrics"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
@@ -101,8 +100,8 @@ type metricsRun struct {
 	done      chan error
 }
 
-func newMetricsRun(key credentials.Key) *metricsRun {
-	r := &metricsRun{harness: newHarness(key), idle: newIdleListener(), done: make(chan error, 1)}
+func newMetricsRun() *metricsRun {
+	r := &metricsRun{harness: newHarness(), idle: newIdleListener(), done: make(chan error, 1)}
 	r.logs.target = &bytes.Buffer{}
 	r.deps.ListenMetrics = func(address string) (net.Listener, error) {
 		r.mu.Lock()
@@ -154,8 +153,8 @@ func (r *metricsRun) compare(t *testing.T, want string, names ...string) {
 
 func TestARunWithoutAMetricsObjectServesNoMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newMetricsRun(credentials.Key{})
-		r.start(writeConfig(t, writeToken(t), map[string]int{"small": 1}, ""))
+		r := newMetricsRun()
+		r.start(writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, ""))
 		synctest.Wait()
 		if err := r.stop(t); err != nil {
 			t.Fatalf("Run = %v, want nil", err)
@@ -173,8 +172,8 @@ func TestARunWithoutAMetricsObjectServesNoMetrics(t *testing.T) {
 
 func TestARunServesTheMetricsOfItsClasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newMetricsRun(credentials.Key{})
-		path := writeMacOSConfig(t, writeToken(t), map[string]int{"small": 2, "medium": 3}, machineName)
+		r := newMetricsRun()
+		path := writeMacOSConfig(t, writeKey(t, 0o600), map[string]int{"small": 2, "medium": 3}, machineName)
 		r.start(withFields(t, path, map[string]any{"metrics": map[string]any{"listen": metricsAddress}}))
 		synctest.Wait()
 
@@ -221,8 +220,8 @@ func TestTheLogLevelOfTheConfigurationAppliesToTheRun(t *testing.T) {
 		want  bool
 	}{{"", false}, {"DEBUG", true}} {
 		synctest.Test(t, func(t *testing.T) {
-			r := newMetricsRun(credentials.Key{})
-			path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+			r := newMetricsRun()
+			path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 			if c.level != "" {
 				path = withFields(t, path, map[string]any{"log_level": c.level})
 			}
@@ -247,9 +246,9 @@ func TestTheLogLevelOfTheConfigurationAppliesToTheRun(t *testing.T) {
 
 func TestAFailedCloseOfASessionCountsAListenerError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newMetricsRun(credentials.Key{})
+		r := newMetricsRun()
 		r.client.closeError = errors.New("canary close failure")
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		r.start(withFields(t, path, map[string]any{"metrics": map[string]any{"listen": metricsAddress}}))
 		synctest.Wait()
 		if err := r.stop(t); err != nil {
@@ -290,7 +289,7 @@ func plantedJobOf() scaleset.JobMessageBase {
 
 func TestNoLabelValueOfARunHoldsARunnerAJobOrAWorkflowName(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newMetricsRun(credentials.Key{})
+		r := newMetricsRun()
 		messages := make(chan *scaleset.RunnerScaleSetMessage)
 		r.behaviour[11] = func(ctx context.Context, scaler listener.Scaler) error {
 			for {
@@ -312,7 +311,7 @@ func TestNoLabelValueOfARunHoldsARunnerAJobOrAWorkflowName(t *testing.T) {
 			messages <- message
 			synctest.Wait()
 		}
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		r.start(withFields(t, path, map[string]any{"metrics": map[string]any{"listen": metricsAddress}}))
 		synctest.Wait()
 		send(1, func(m *scaleset.RunnerScaleSetMessage) {
@@ -378,10 +377,10 @@ func TestAListenFailureStopsTheRunBeforeGitHubWithoutTheAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newHarness(credentials.Key{})
+	h := newHarness()
 	h.deps.ListenMetrics = cli.DefaultDependencies().ListenMetrics
 	h.deps.NewMetrics = cli.DefaultDependencies().NewMetrics
-	path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+	path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 	path = withFields(t, path, map[string]any{"metrics": map[string]any{"listen": address}})
 	var stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -390,8 +389,8 @@ func TestAListenFailureStopsTheRunBeforeGitHubWithoutTheAddress(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
-	if h.clientNew.Load() != 0 || h.fetchCall.Load() != 0 {
-		t.Error("the run reached Bitwarden or GitHub after the listen failure")
+	if h.jwtNew.Load() != 0 || h.readCalls.Load() != 0 {
+		t.Error("the run reached the key file or GitHub after the listen failure")
 	}
 	err = cli.Run(ctx, []string{"run", "--config", path}, h.deps, io.Discard)
 	if err == nil {
@@ -420,7 +419,7 @@ func TestAListenFailureStopsTheRunBeforeGitHubWithoutTheAddress(t *testing.T) {
 var metricLine = regexp.MustCompile(`(?m)^runner_scaler_max_runners\{runner_class="small"\} 2$`)
 
 func TestTheEndpointOfARunAnswersAScrapeOnLoopback(t *testing.T) {
-	h := newHarness(credentials.Key{})
+	h := newHarness()
 	h.deps.NewMetrics = cli.DefaultDependencies().NewMetrics
 	addresses := make(chan string, 1)
 	h.deps.ListenMetrics = func(string) (net.Listener, error) {
@@ -430,7 +429,7 @@ func TestTheEndpointOfARunAnswersAScrapeOnLoopback(t *testing.T) {
 		}
 		return listener, err
 	}
-	path := writeConfig(t, writeToken(t), map[string]int{"small": 2}, "")
+	path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 2}, "")
 	path = withFields(t, path, map[string]any{"metrics": map[string]any{"listen": metricsAddress}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -466,9 +465,9 @@ func TestTheEndpointOfARunAnswersAScrapeOnLoopback(t *testing.T) {
 
 func TestAFailureOfTheIdleMachineCountsAPodmanError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newMetricsRun(credentials.Key{})
+		r := newMetricsRun()
 		r.podman.Commands.PSErr = errors.New("canary ps failure")
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, machineName)
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, machineName)
 		r.start(withFields(t, path, map[string]any{"metrics": map[string]any{"listen": metricsAddress}}))
 		synctest.Wait()
 		time.Sleep(11 * time.Minute)
@@ -509,11 +508,11 @@ func (*brokenListener) Accept() (net.Conn, error) {
 
 func TestAFailureOfTheEndpointStopsTheRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newMetricsRun(credentials.Key{})
+		r := newMetricsRun()
 		r.deps.ListenMetrics = func(string) (net.Listener, error) {
 			return &brokenListener{newIdleListener()}, nil
 		}
-		path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
 		err := cli.Run(context.Background(), []string{"run", "--config", withFields(t, path, map[string]any{"metrics": map[string]any{"listen": metricsAddress}})}, r.deps, &r.logs)
 		r.podman.ExitAll()
 		var endpointError *metrics.EndpointError

@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
+
+const groupAndOthers = fs.FileMode(0o077)
 
 // ReadKeyFile reads the PEM private key of a regular file at an absolute path that gives nothing to group or others.
 // An error names the file and never its content.
