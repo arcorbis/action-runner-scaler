@@ -129,15 +129,7 @@ func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, log
 	if err != nil {
 		return err
 	}
-	client, err := deps.NewClient(scaleset.ClientWithGitHubAppConfig{
-		GitHubConfigURL: cfg.OrganizationURL,
-		GitHubAppAuth: scaleset.GitHubAppAuth{
-			ClientID:       cfg.GitHubApp.ClientID,
-			InstallationID: cfg.GitHubApp.InstallationID,
-			PrivateKey:     key.Reveal(),
-		},
-		SystemInfo: scaleset.SystemInfo{System: systemName, Version: deps.Version, Subsystem: "listener"},
-	})
+	client, err := newClient(cfg, deps, key, logger)
 	if err != nil {
 		return fmt.Errorf("create the GitHub client: %w", err)
 	}
@@ -157,6 +149,28 @@ func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, log
 	}
 	return serve(ctx, logger, backends, func(ctx context.Context, b backend) error {
 		return serveClass(ctx, b, sets[b.class.Name], cfg, deps, client, pool, logger, registry)
+	})
+}
+
+// newClient builds the GitHub client. With key_file, the client asks a provider that reads the file again at each App token.
+func newClient(cfg config.Config, deps Dependencies, key credentials.Key, logger *slog.Logger) (github.Client, error) {
+	systemInfo := scaleset.SystemInfo{System: systemName, Version: deps.Version, Subsystem: "listener"}
+	if cfg.KeyFile != "" {
+		provider := credentials.NewFileJWTProvider(cfg.GitHubApp.ClientID, cfg.KeyFile, deps.ReadKeyFile, logger)
+		return deps.NewClientWithJWTProvider(scaleset.ClientWithJWTProviderConfig{
+			GitHubConfigURL: cfg.OrganizationURL,
+			InstallationID:  cfg.GitHubApp.InstallationID,
+			SystemInfo:      systemInfo,
+		}, provider)
+	}
+	return deps.NewClient(scaleset.ClientWithGitHubAppConfig{
+		GitHubConfigURL: cfg.OrganizationURL,
+		GitHubAppAuth: scaleset.GitHubAppAuth{
+			ClientID:       cfg.GitHubApp.ClientID,
+			InstallationID: cfg.GitHubApp.InstallationID,
+			PrivateKey:     key.Reveal(),
+		},
+		SystemInfo: systemInfo,
 	})
 }
 
