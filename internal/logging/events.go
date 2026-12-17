@@ -33,6 +33,7 @@ const (
 	EventMachineListFailed     = "machine.list.failed"
 	EventMachineStopFailed     = "machine.stop.failed"
 	EventMetricsServing        = "metrics.serving"
+	EventKeyFileReadFailed     = "key.file.read.failed"
 )
 
 // Event returns the attribute that names the event of a record.

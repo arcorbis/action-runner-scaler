@@ -43,7 +43,7 @@ flowchart LR
   style platforms fill:#14233D1A,stroke:#14233D
 ```
 
-- The configuration file holds identifiers and paths. The bootstrap token opens Bitwarden, which holds the private key of the GitHub App.
+- The configuration file holds identifiers and paths. The bootstrap token opens Bitwarden, which holds the private key of the GitHub App. With `key_file`, the scaler reads the file again each time it asks GitHub for a new installation token. A bad file after a good read keeps the last good key and logs one warning.
 - Each class has its own scale set, named after the host and the class, and its own listener goroutine. An error in one class stops every class.
 - With a `metrics` object in the configuration, `run` serves Prometheus metrics on the address it names. A collector on the same host scrapes them.
 

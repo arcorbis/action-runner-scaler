@@ -41,8 +41,10 @@ type Podman interface {
 
 // Dependencies holds the constructors of everything outside the process, so that a test injects fakes.
 type Dependencies struct {
-	NewClient   func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error)
-	NewListener func(session github.Session, config listener.Config) (github.Listener, error)
+	NewClient func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error)
+	// NewClientWithJWTProvider builds the client of a run with key_file, which signs through the provider.
+	NewClientWithJWTProvider func(config scaleset.ClientWithJWTProviderConfig, provider scaleset.JWTProvider) (github.Client, error)
+	NewListener              func(session github.Session, config listener.Config) (github.Listener, error)
 	// NewPodman builds the container runtime, which counts its failures in recorder.
 	NewPodman func(path string, environment []string, logger *slog.Logger, recorder podman.Recorder) (Podman, error)
 	// NewTart builds the runtime of the macos class from a configuration without Commands. It counts its failures in recorder.
@@ -90,8 +92,9 @@ type Dependencies struct {
 // DefaultDependencies returns the constructors that reach GitHub, Bitwarden, podman and the file system of the current user.
 func DefaultDependencies() Dependencies {
 	return Dependencies{
-		NewClient:   github.NewClient,
-		NewListener: github.NewListener,
+		NewClient:                github.NewClient,
+		NewClientWithJWTProvider: github.NewClientWithJWTProvider,
+		NewListener:              github.NewListener,
 		NewPodman: func(path string, environment []string, logger *slog.Logger, recorder podman.Recorder) (Podman, error) {
 			runtime, err := podman.New(path, environment)
 			if err != nil {

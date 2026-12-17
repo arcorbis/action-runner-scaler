@@ -119,7 +119,7 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `architecture` | `ARM64` or `X64` |
 | `image` | `<registry>/<path>:<tag>@sha256:<64 lowercase hex>`, a tag other than `latest`; the digest comes from the release notes of `action-runners` |
 | `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1; `macos` is refused here |
-| `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. Exactly one of `key_file` and `bitwarden` |
+| `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. The scaler reads it again each time it asks GitHub for a new installation token, so a rotated key needs no restart. A bad file after a good read keeps the last good key and writes one `key.file.read.failed` warning per streak of failures. Exactly one of `key_file` and `bitwarden` |
 | `bitwarden` | the other source of the key, an object with `secret_id` and `bws_path`; it needs `bootstrap_token_path` |
 | `bitwarden.secret_id` | a UUID |
 | `bootstrap_token_path` | the file that holds the Bitwarden token; set with `bitwarden` alone |
@@ -195,6 +195,7 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `machine.stopped` | INFO | `runner.machine.name` |
 | `machine.list.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
 | `machine.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
+| `key.file.read.failed` | WARN | `error.type`, `exception.*`; written once per streak of failed reads of `key_file`, when the scaler signs with the last good key |
 
 ## Observability
 

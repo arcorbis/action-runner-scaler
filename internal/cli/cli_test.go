@@ -311,6 +311,10 @@ type harness struct {
 	fetchErr    error
 	fetchCall   atomic.Int64
 	clientNew   atomic.Int64
+	// jwtNew counts the clients built with a JWT provider; jwtConfig and jwtProvider hold the last call.
+	jwtNew      atomic.Int64
+	jwtConfig   scaleset.ClientWithJWTProviderConfig
+	jwtProvider scaleset.JWTProvider
 	mu          sync.Mutex
 	deps        cli.Dependencies
 	stdout      bytes.Buffer
@@ -331,6 +335,11 @@ func newHarness(key credentials.Key) *harness {
 		NewClient: func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error) {
 			h.clientNew.Add(1)
 			h.client.config = config
+			return h.client, nil
+		},
+		NewClientWithJWTProvider: func(config scaleset.ClientWithJWTProviderConfig, provider scaleset.JWTProvider) (github.Client, error) {
+			h.jwtNew.Add(1)
+			h.jwtConfig, h.jwtProvider = config, provider
 			return h.client, nil
 		},
 		NewListener: func(session github.Session, config listener.Config) (github.Listener, error) {
@@ -753,11 +762,12 @@ func noBitwarden(t *testing.T, h *harness) {
 	}
 }
 
-func TestRunWithKeyFileReadsTheFileAndNeverStartsBws(t *testing.T) {
+func TestRunWithKeyFileBuildsTheClientWithAJWTProviderAndNeverStartsBws(t *testing.T) {
 	h := newHarness(credentials.Key{})
 	noBitwarden(t, h)
-	h.deps.NewClient = func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error) {
-		h.client.config = config
+	h.deps.NewClientWithJWTProvider = func(config scaleset.ClientWithJWTProviderConfig, provider scaleset.JWTProvider) (github.Client, error) {
+		h.jwtNew.Add(1)
+		h.jwtConfig, h.jwtProvider = config, provider
 		return nil, errors.New("invented client failure")
 	}
 	path := writeKeyFileConfig(t, writeKey(t, 0o600))
@@ -765,11 +775,32 @@ func TestRunWithKeyFileReadsTheFileAndNeverStartsBws(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "invented client failure") {
 		t.Fatalf("Run = %v", err)
 	}
-	if got := h.client.config.GitHubAppAuth.PrivateKey; got != keyPEM {
-		t.Errorf("the client received the key %q, want the content of the file", got)
+	if h.jwtNew.Load() != 1 || h.clientNew.Load() != 0 {
+		t.Errorf("NewClientWithJWTProvider called %d times and NewClient %d times, want 1 and 0", h.jwtNew.Load(), h.clientNew.Load())
+	}
+	if h.jwtProvider == nil {
+		t.Error("the client received no JWT provider")
+	}
+	if h.jwtConfig.InstallationID == 0 || h.jwtConfig.GitHubConfigURL == "" || h.jwtConfig.SystemInfo.System != "action-runner-scaler" {
+		t.Errorf("the client received the configuration %+v", h.jwtConfig)
 	}
 	if h.fetchCall.Load() != 0 {
 		t.Error("the run started bws")
+	}
+}
+
+func TestRunWithBitwardenBuildsTheClientWithTheKey(t *testing.T) {
+	h := newHarness(credentials.Key{})
+	h.deps.NewClient = func(config scaleset.ClientWithGitHubAppConfig) (github.Client, error) {
+		h.clientNew.Add(1)
+		return nil, errors.New("invented client failure")
+	}
+	path := writeConfig(t, writeToken(t), map[string]int{"small": 1}, "")
+	if err := cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{}); err == nil {
+		t.Fatal("Run succeeded")
+	}
+	if h.clientNew.Load() != 1 || h.jwtNew.Load() != 0 {
+		t.Errorf("NewClient called %d times and NewClientWithJWTProvider %d times, want 1 and 0", h.clientNew.Load(), h.jwtNew.Load())
 	}
 }
 
