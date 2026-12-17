@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/actions/scaleset v0.5.0
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/sigstore/sigstore-go v1.4.1
