@@ -126,7 +126,9 @@ flowchart TB
 | `runner` | Size classes, unique names, the pool of places and the runtime interface |
 | `podman` | Runner containers and the Podman machine |
 | `tart` | Disposable macOS VMs |
-| `service` | The launchd or systemd user unit and the verified update |
+| `service` | The shared install and update flow, and the dispatch on the operating system |
+| `service/launchd` | What is specific to macOS: the launch agent plist, its path and the `launchctl` commands |
+| `service/systemd` | What is specific to Linux: the user unit, its path and the `systemctl` commands |
 | `logging` | JSON lines in the OpenTelemetry log data model |
 | `metrics` | The Prometheus registry and its `/metrics` endpoint |
 

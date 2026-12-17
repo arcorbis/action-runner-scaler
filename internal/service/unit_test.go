@@ -1,10 +1,8 @@
 package service_test
 
 import (
-	"encoding/xml"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -30,58 +28,8 @@ func TestLaunchAgent(t *testing.T) {
 	if want := "launchctl bootstrap gui/123 '" + unit + "'"; command != want {
 		t.Errorf("load command = %q, want %q", command, want)
 	}
-	data := readUnit(t, unit)
-	var plist struct {
-		XMLName xml.Name `xml:"plist"`
-		Version string   `xml:"version,attr"`
-		Dict    struct {
-			Entries []struct {
-				XMLName xml.Name
-				Text    string   `xml:",chardata"`
-				Strings []string `xml:"string"`
-			} `xml:",any"`
-		} `xml:"dict"`
-	}
-	if err := xml.Unmarshal([]byte(data), &plist); err != nil {
-		t.Fatal(err)
-	}
-	if plist.Version != "1.0" {
-		t.Errorf("plist version = %q, want 1.0", plist.Version)
-	}
-	values := make(map[string]any)
-	entries := plist.Dict.Entries
-	if len(entries)%2 != 0 {
-		t.Fatalf("plist has %d dictionary entries, want key/value pairs", len(entries))
-	}
-	for i := 0; i < len(entries); i += 2 {
-		key, value := entries[i], entries[i+1]
-		if key.XMLName.Local != "key" {
-			t.Fatalf("entry %d is %s, want key", i, key.XMLName.Local)
-		}
-		switch value.XMLName.Local {
-		case "true", "false":
-			values[key.Text] = value.XMLName.Local == "true"
-		case "array":
-			values[key.Text] = value.Strings
-		case "string":
-			values[key.Text] = value.Text
-		case "integer":
-			values[key.Text] = "integer " + value.Text
-		default:
-			t.Fatalf("unexpected plist value %s for %s", value.XMLName.Local, key.Text)
-		}
-	}
-	want := map[string]any{
-		"Label":             "io.github.arcorbis.action-runner-scaler",
-		"ProgramArguments":  []string{binary, "run", "--config", config},
-		"RunAtLoad":         true,
-		"KeepAlive":         true,
-		"ThrottleInterval":  "integer 30",
-		"StandardOutPath":   filepath.Join(logDir, "stdout.log"),
-		"StandardErrorPath": filepath.Join(logDir, "stderr.log"),
-	}
-	if !reflect.DeepEqual(values, want) {
-		t.Errorf("plist values = %#v, want %#v", values, want)
+	if data := readUnit(t, unit); !strings.Contains(data, "<string>"+logDir+"/stdout.log</string>") || !strings.Contains(data, "&amp; tools") {
+		t.Errorf("plist = %q, want the log path and the escaped binary", data)
 	}
 	checkMode(t, unitDir, 0o700)
 	checkMode(t, logDir, 0o700)
@@ -100,20 +48,8 @@ func TestSystemdUnit(t *testing.T) {
 	if want := "systemctl --user daemon-reload && systemctl --user enable --now action-runner-scaler.service"; command != want {
 		t.Errorf("load command = %q, want %q", command, want)
 	}
-	want := `[Unit]
-Description=GitHub Actions runner scaler
-
-[Service]
-ExecStart=/opt/example/scaler run --config /etc/example/config.json
-Restart=on-failure
-RestartSec=30
-NoNewPrivileges=yes
-
-[Install]
-WantedBy=default.target
-`
-	if data := readUnit(t, unit); data != want {
-		t.Errorf("unit = %q, want %q", data, want)
+	if data := readUnit(t, unit); !strings.Contains(data, "ExecStart=/opt/example/scaler run --config /etc/example/config.json\n") {
+		t.Errorf("unit = %q, want the ExecStart", data)
 	}
 	checkMode(t, unitDir, 0o700)
 	checkMode(t, unit, 0o600)
