@@ -229,3 +229,9 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` or `surplus` when the scaler stopped it for that reason, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
 
 In a container, `metrics.listen` is `0.0.0.0:<port>`, and the port is published on `127.0.0.1` of the host only.
+
+## Runner image
+
+The `runner-image` directory builds the Linux runner image. It includes Node in the runner tool cache, GitHub CLI, jq, yq and Chromium system libraries. Jobs install other toolchains as needed. CI builds and tests both Linux architectures on GitHub-hosted runners.
+
+A published release builds and tests both architectures and publishes `ghcr.io/arcorbis/action-runner-scaler/runner:<version>`. The release notes record the manifest digest. Hosts can continue using an existing pinned image until they explicitly update their configuration.
