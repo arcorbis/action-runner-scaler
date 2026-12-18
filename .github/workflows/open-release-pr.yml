@@ -2,12 +2,14 @@ name: Open release pull request
 on:
   push:
     branches: [develop]
+  workflow_dispatch:
 permissions: {}
 concurrency:
   group: open-release-pr
   cancel-in-progress: false
 jobs:
   open:
+    if: github.repository == 'arcorbis/action-runner-scaler' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     steps:
       - name: Open release pull request
