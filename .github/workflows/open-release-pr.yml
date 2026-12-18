@@ -1,0 +1,17 @@
+name: Open release pull request
+on:
+  push:
+    branches: [develop]
+permissions: {}
+concurrency:
+  group: open-release-pr
+  cancel-in-progress: false
+jobs:
+  open:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open release pull request
+        uses: arcorbis/actions/open-release-pr@open-release-pr-v1.0.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
