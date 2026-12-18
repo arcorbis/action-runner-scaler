@@ -1,0 +1,9 @@
+# Historical example Bitwarden secret IDs in documentation and fake test configurations.
+517c55eb4c5dc6c5ebb8971ec2602fc243ee0e45:internal/config/config_test.go:generic-api-key:580
+0ba3678c0519d3e98f3e92216225fe2800c168f8:internal/config/config_test.go:generic-api-key:107
+16edc73be4bf96d822339fb82b3b0c4fc8359f58:internal/config/config_test.go:generic-api-key:95
+69c47466eba89ac61e6adc5a5a009b0d10166358:README.md:generic-api-key:19
+7e0ad4009df1ecca96021dfb03dbb6b9c16f15ac:internal/command/command_test.go:generic-api-key:35
+69c47466eba89ac61e6adc5a5a009b0d10166358:internal/config/config_test.go:generic-api-key:23
+69c47466eba89ac61e6adc5a5a009b0d10166358:internal/config/config_test.go:generic-api-key:94
+17bfbdd800612bc142e848f4cd8160ae1973b366:internal/secrets/secrets_test.go:generic-api-key:25
