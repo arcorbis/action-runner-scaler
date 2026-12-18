@@ -9,7 +9,7 @@ permissions:
 jobs:
   gitleaks:
     name: Scan for secrets
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       GITLEAKS_VERSION: 8.30.1
