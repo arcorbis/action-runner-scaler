@@ -178,6 +178,7 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.started` | INFO | `runner.id`, `runner.class` |
 | `runner.adopted` | INFO | `runner.id`, `runner.class` |
 | `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` |
+| `runner.container.resources` | INFO | `runner.id`, `runner.class`, sample count and duration, memory minimum, peak, mean and limit in bytes, observed OOM kills, CPU time and throttled time in seconds, and minimum, maximum and mean CPU usage in cores |
 | `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session in the macOS VM |
 | `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
 | `runner.exited` | INFO | `runner.id`, `runner.class`, `runner.duration`, `runner.busy` |
@@ -222,6 +223,9 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 | `runner_scaler_job_duration_seconds` | histogram, buckets 10, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200 | `runner_class`, `vcs_repository_name`, `cicd_pipeline_task_run_result` |
 | `runner_scaler_runner_exits_total` | counter | `runner_class`, `reason` (`job`, `idle`, `surplus`, `early`, `shutdown`) |
 | `runner_scaler_runner_nonzero_exits_total` | counter, a container or VM that exited with a code other than 0 | `runner_class` |
+| `runner_scaler_container_memory_bytes` | histogram, one observation of each available statistic per sampled container | `runner_class`, `statistic` (`minimum`, `mean`, `peak`) |
+| `runner_scaler_container_cpu_cores` | histogram, one observation of each statistic per container with two or more samples | `runner_class`, `statistic` (`minimum`, `mean`, `maximum`) |
+| `runner_scaler_container_oom_kills_total` | counter, OOM kills observed in sampled cgroups | `runner_class` |
 | `runner_scaler_listener_last_message_timestamp_seconds` | gauge, the Unix time of the last answer to a poll | `runner_class` |
 | `cicd_system_errors_total` | counter | `cicd_system_component` (`listener`, `registration`, `podman`, `tart`), `error_type` (the `error.type` of the log line) |
 | `runner_scaler_build_info` | gauge, always 1 | `version` |
@@ -229,3 +233,17 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` or `surplus` when the scaler stopped it for that reason, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
 
 In a container, `metrics.listen` is `0.0.0.0:<port>`, and the port is published on `127.0.0.1` of the host only.
+
+The scaler samples newly started Linux containers every five seconds. It reports the sampled memory minimum and a time-weighted estimate of mean memory. The kernel supplies the memory high water mark at the last sample. CPU usage is the change in cgroup CPU time divided by elapsed wall time. CPU minimum and maximum are interval rates, and mean CPU usage covers the measured window. CPU rates and mean memory require at least two samples. The scaler can report earlier samples after a container dies, but a kill after the final sample can escape observation. The runner completion log reads the final cgroup counters when the runner survives.
+
+Alloy can scrape the scaler's `/metrics` endpoint with [`prometheus.scrape`](https://grafana.com/docs/alloy/latest/reference/components/prometheus/prometheus.scrape/) and forward those series to a Prometheus-compatible receiver. Feed the scaler's JSON log to [`loki.process`](https://grafana.com/docs/alloy/latest/reference/components/loki/loki.process/) using the Loki fields above. Store the event name as `event_name` and `attributes["runner.id"]` as `runner_id` in structured metadata. The runner ID correlates the resource event with `job.completed` and stays out of Prometheus labels and Loki stream labels.
+
+A Grafana panel can query the 95th percentile of peak RAM by runner class using `histogram_quantile(0.95, sum by (le, runner_class) (rate(runner_scaler_container_memory_bytes_bucket{statistic="peak"}[1h])))`. For an individual runner, select `{service_name="action-runner-scaler"} | event_name="runner.container.resources" | runner_id="<id>"` in Loki. The JSON attributes contain that runner's minimum, peak and mean values and the duration covered by the samples.
+
+## Runner image
+
+The `runner-image` directory builds the Linux runner image. It includes Node in the runner tool cache, GitHub CLI, jq, yq and Chromium system libraries. Jobs install other toolchains as needed. CI builds and tests both Linux architectures on GitHub-hosted runners.
+
+The image reports the container's peak memory, memory limit, memory events and CPU statistics in the GitHub Actions `Complete runner` log. The report requires the runner process to survive until job completion.
+
+A published release builds and tests both architectures and publishes `ghcr.io/arcorbis/action-runner-scaler/runner:<version>`. The release notes record the manifest digest. Hosts can continue using an existing pinned image until they explicitly update their configuration.

@@ -1,0 +1,127 @@
+name: Publish action runner
+on:
+  release:
+    types: [published]
+permissions: {}
+env:
+  IMAGE: ghcr.io/arcorbis/action-runner-scaler/runner
+jobs:
+  build:
+    name: build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+    steps:
+      - name: Set the version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+      - name: Check out
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          REVISION: ${{ github.sha }}
+        run: |
+          podman build \
+            --platform "$PLATFORM" \
+            --label org.opencontainers.image.source=https://github.com/arcorbis/action-runner-scaler \
+            --label org.opencontainers.image.version="$VERSION" \
+            --label org.opencontainers.image.revision="$REVISION" \
+            --file runner-image/Containerfile \
+            --tag action-runner:release \
+            runner-image
+      - name: Test the image
+        run: |
+          podman run --rm \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --shm-size 256m \
+            --tmpfs /home/runner/_diag:rw,exec,nosuid,mode=1777,size=64m \
+            --volume "$GITHUB_WORKSPACE/runner-image/test.sh:/test.sh:ro" \
+            action-runner:release /bin/sh /test.sh
+          podman run --rm \
+            --cpus 1 \
+            --env EXPECT_CPUS=1 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --shm-size 256m \
+            --tmpfs /home/runner/_diag:rw,exec,nosuid,mode=1777,size=64m \
+            --volume "$GITHUB_WORKSPACE/runner-image/test.sh:/test.sh:ro" \
+            action-runner:release /bin/sh /test.sh
+      - name: Log in to the registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Push the image by digest
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digest"
+          podman push \
+            --digestfile "$RUNNER_TEMP/digest/$ARCH" \
+            action-runner:release \
+            "docker://$IMAGE:$VERSION-$ARCH"
+      - name: Upload the digest
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digest/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+  manifest:
+    name: manifest
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Set the version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+      - name: Download the digests
+        uses: actions/download-artifact@v8.0.2
+        with:
+          path: ${{ runner.temp }}/digest
+          pattern: digest-*
+          merge-multiple: true
+      - name: Log in to the registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Push the manifest
+        id: manifest
+        run: |
+          podman manifest create manifest:release
+          for arch in amd64 arm64; do
+            podman manifest add manifest:release "docker://$IMAGE@$(cat "$RUNNER_TEMP/digest/$arch")"
+          done
+          podman manifest push \
+            --digestfile "$RUNNER_TEMP/manifest-digest" \
+            manifest:release \
+            "docker://$IMAGE:$VERSION"
+          echo "digest=$(cat "$RUNNER_TEMP/manifest-digest")" >> "$GITHUB_OUTPUT"
+      - name: Record the digest in the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+          printf '\n## Image\n\n\140%s:%s@%s\140\n' "$IMAGE" "$VERSION" "$DIGEST" >> "$RUNNER_TEMP/notes.md"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"

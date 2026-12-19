@@ -8,13 +8,16 @@ type Recorder interface {
 	NonZeroExit(class runner.ClassName)
 	// PodmanError counts a failure of podman or of its machine.
 	PodmanError(err error)
+	// ContainerResources observes one completed sampling window.
+	ContainerResources(class runner.ClassName, usage runner.ContainerResources)
 }
 
 // noRecorder counts nothing.
 type noRecorder struct{}
 
-func (noRecorder) NonZeroExit(runner.ClassName) {}
-func (noRecorder) PodmanError(error)            {}
+func (noRecorder) NonZeroExit(runner.ClassName)                                   {}
+func (noRecorder) PodmanError(error)                                              {}
+func (noRecorder) ContainerResources(runner.ClassName, runner.ContainerResources) {}
 
 // recorderOr returns recorder, or a recorder that counts nothing when it is nil.
 func recorderOr(recorder Recorder) Recorder {

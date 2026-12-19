@@ -12,6 +12,7 @@ const (
 	labelComponent   = "cicd_system_component"
 	labelErrorType   = "error_type"
 	labelVersion     = "version"
+	labelStatistic   = "statistic"
 )
 
 // The values of cicd_worker_state.

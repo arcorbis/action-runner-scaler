@@ -29,6 +29,9 @@ type Registry struct {
 	duration    *prometheus.HistogramVec
 	exits       *prometheus.CounterVec
 	nonZero     *prometheus.CounterVec
+	memory      *prometheus.HistogramVec
+	cpu         *prometheus.HistogramVec
+	oomKills    *prometheus.CounterVec
 	lastMessage *prometheus.GaugeVec
 	errors      *prometheus.CounterVec
 }
@@ -65,6 +68,20 @@ func New(config Config) *Registry {
 			Name: "runner_scaler_runner_nonzero_exits_total",
 			Help: "Runners of the class whose container or VM exited with a code other than 0.",
 		}, []string{labelClass}),
+		memory: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "runner_scaler_container_memory_bytes",
+			Help:    "Memory use over each runner container's observed window, by statistic.",
+			Buckets: prometheus.ExponentialBuckets(128*1024*1024, 2, 8),
+		}, []string{labelClass, labelStatistic}),
+		cpu: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "runner_scaler_container_cpu_cores",
+			Help:    "CPU cores used over each runner container's observed window, by statistic.",
+			Buckets: []float64{0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 8},
+		}, []string{labelClass, labelStatistic}),
+		oomKills: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "runner_scaler_container_oom_kills_total",
+			Help: "Number of cgroup OOM kills observed in sampled runner containers.",
+		}, []string{labelClass}),
 		lastMessage: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "runner_scaler_listener_last_message_timestamp_seconds",
 			Help: "Unix time of the last answer to a poll of the listener of the class, in seconds.",
@@ -83,6 +100,7 @@ func New(config Config) *Registry {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		buildInfo, r.state, r.maxRunners, r.queue, r.duration, r.exits, r.nonZero, r.lastMessage, r.errors,
+		r.memory, r.cpu, r.oomKills,
 	)
 	return r
 }
@@ -147,6 +165,23 @@ func (r *Registry) NonZeroExit(class runner.ClassName) {
 		return
 	}
 	r.nonZero.WithLabelValues(string(class)).Inc()
+}
+
+// ContainerResources records one observation per sampled runner and its observed OOM kills.
+func (r *Registry) ContainerResources(class runner.ClassName, usage runner.ContainerResources) {
+	if r == nil || usage.Samples == 0 {
+		return
+	}
+	label := string(class)
+	r.memory.WithLabelValues(label, "minimum").Observe(float64(usage.MemoryMinBytes))
+	r.memory.WithLabelValues(label, "peak").Observe(float64(usage.MemoryPeakBytes))
+	r.oomKills.WithLabelValues(label).Add(float64(usage.OOMKills))
+	if usage.Samples > 1 {
+		r.memory.WithLabelValues(label, "mean").Observe(usage.MemoryMeanBytes)
+		r.cpu.WithLabelValues(label, "minimum").Observe(usage.CPUMinCores)
+		r.cpu.WithLabelValues(label, "maximum").Observe(usage.CPUMaxCores)
+		r.cpu.WithLabelValues(label, "mean").Observe(usage.CPUMeanCores)
+	}
 }
 
 // ListenerError counts a failure of the message session of a listener.

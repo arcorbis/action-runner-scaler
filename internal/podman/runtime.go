@@ -67,9 +67,17 @@ func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{
 		return nil, fmt.Errorf("start podman for runner %s: %w", name, err)
 	}
 	exited := make(chan struct{})
+	sampleContext, stopSampling := context.WithCancel(context.Background())
+	sampled := make(chan struct{})
+	go func() {
+		defer close(sampled)
+		r.sampleResources(sampleContext, request)
+	}()
 	go func() {
 		// A non-zero exit is an ExitError; the code is logged, so the error adds nothing.
 		_ = command.Wait()
+		stopSampling()
+		<-sampled
 		// ExitCode is -1 for a process killed by a signal.
 		code := command.ProcessState.ExitCode()
 		level := slog.LevelInfo
