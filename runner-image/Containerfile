@@ -1,0 +1,112 @@
+FROM ghcr.io/actions/actions-runner:2.339.1
+
+USER root
+
+# renovate: datasource=github-releases depName=cli/cli
+ENV GH_VERSION=2.107.0
+# renovate: datasource=github-releases depName=jqlang/jq extractVersion=^jq-(?<version>.+)$
+ENV JQ_VERSION=1.8.2
+# renovate: datasource=github-releases depName=mikefarah/yq
+ENV YQ_VERSION=4.48.2
+# renovate: datasource=node-version depName=node versioning=node
+ENV NODE_VERSION=26.15.0
+ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
+    AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
+
+# Chromium system packages of Playwright on Ubuntu 24.04.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        xz-utils \
+        fonts-liberation \
+        fonts-noto-color-emoji \
+        fonts-freefont-ttf \
+        libasound2t64 \
+        libatomic1 \
+        libatk-bridge2.0-0t64 \
+        libatk1.0-0t64 \
+        libatspi2.0-0t64 \
+        libcairo2 \
+        libcups2t64 \
+        libdbus-1-3 \
+        libdrm2 \
+        libfontconfig1 \
+        libfreetype6 \
+        libgbm1 \
+        libglib2.0-0t64 \
+        libnspr4 \
+        libnss3 \
+        libpango-1.0-0 \
+        libx11-6 \
+        libxcb1 \
+        libxcomposite1 \
+        libxdamage1 \
+        libxext6 \
+        libxfixes3 \
+        libxkbcommon0 \
+        libxrandr2 \
+        xvfb \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG TARGETARCH
+
+# The checksum is the gh_${GH_VERSION}_checksums.txt entry of the GitHub CLI release.
+RUN curl -fsSL -o /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" \
+    && curl -fsSL -o /tmp/gh.sums "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_checksums.txt" \
+    && awk -v name="gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" '{ n = $2; sub(/^\*/, "", n) } n == name { print $1 "  /tmp/gh.tar.gz" }' /tmp/gh.sums >/tmp/gh.sha256 \
+    && test -s /tmp/gh.sha256 \
+    && sha256sum -c /tmp/gh.sha256 \
+    && tar -xzf /tmp/gh.tar.gz -C /usr/local/bin --strip-components=2 "gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh" \
+    && rm /tmp/gh.tar.gz /tmp/gh.sums /tmp/gh.sha256
+
+# The checksum is the sha256sum.txt entry of the jq release.
+RUN curl -fsSL -o /tmp/jq "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux-${TARGETARCH}" \
+    && curl -fsSL -o /tmp/jq.sums "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/sha256sum.txt" \
+    && awk -v name="jq-linux-${TARGETARCH}" '{ n = $2; sub(/^\*/, "", n) } n == name { print $1 "  /tmp/jq" }' /tmp/jq.sums >/tmp/jq.sha256 \
+    && test -s /tmp/jq.sha256 \
+    && sha256sum -c /tmp/jq.sha256 \
+    && install -m 0755 /tmp/jq /usr/local/bin/jq \
+    && rm /tmp/jq /tmp/jq.sums /tmp/jq.sha256
+
+# The checksum is the checksums file entry of the yq release.
+RUN curl -fsSL -o /tmp/yq "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}" \
+    && curl -fsSL -o /tmp/yq.sums "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums" \
+    && awk -v name="yq_linux_${TARGETARCH}" '$1 == name { print $19 "  /tmp/yq" }' /tmp/yq.sums >/tmp/yq.sha256 \
+    && test -s /tmp/yq.sha256 \
+    && sha256sum -c /tmp/yq.sha256 \
+    && install -m 0755 /tmp/yq /usr/local/bin/yq \
+    && rm /tmp/yq /tmp/yq.sums /tmp/yq.sha256
+
+# The checksum is the SHASUMS256.txt entry of the Node.js release.
+RUN case "${TARGETARCH}" in \
+        amd64) node=linux-x64; cache=x64 ;; \
+        arm64) node=linux-arm64; cache=arm64 ;; \
+        *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-${node}.tar.xz" \
+    && curl -fsSL -o /tmp/node.sums "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" \
+    && awk -v name="node-v${NODE_VERSION}-${node}.tar.xz" '{ n = $2; sub(/^\*/, "", n) } n == name { print $1 "  /tmp/node.tar.xz" }' /tmp/node.sums >/tmp/node.sha256 \
+    && test -s /tmp/node.sha256 \
+    && sha256sum -c /tmp/node.sha256 \
+    && mkdir -p "${RUNNER_TOOL_CACHE}/node/${NODE_VERSION}/${cache}" \
+    && tar -xJf /tmp/node.tar.xz -C "${RUNNER_TOOL_CACHE}/node/${NODE_VERSION}/${cache}" --strip-components=1 \
+    && touch "${RUNNER_TOOL_CACHE}/node/${NODE_VERSION}/${cache}.complete" \
+    && chown -R runner:docker "${RUNNER_TOOL_CACHE}/node" \
+    && for tool in node npm npx; do \
+        ln -s "${RUNNER_TOOL_CACHE}/node/${NODE_VERSION}/${cache}/bin/${tool}" "/usr/local/bin/${tool}"; \
+    done \
+    && rm /tmp/node.tar.xz /tmp/node.sums /tmp/node.sha256
+
+RUN gpasswd -d runner sudo \
+    && SUDO_FORCE_REMOVE=yes apt-get purge -y sudo \
+    && apt-get autoremove -y \
+    && rm -rf /etc/sudoers /etc/sudoers.d /var/lib/apt/lists/* \
+    && mkdir -p /home/runner/_work /home/runner/_diag \
+    && chown runner:docker /home/runner /home/runner/_work /home/runner/_diag \
+    && chown runner:docker "${RUNNER_TOOL_CACHE}"
+
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/runner-entrypoint
+
+USER runner
+
+ENTRYPOINT ["/usr/local/bin/runner-entrypoint"]
+CMD ["/bin/bash"]

@@ -1,0 +1,50 @@
+name: Action runners
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - runner-image/**
+      - .github/workflows/runner-image.yml
+  pull_request:
+    paths:
+      - runner-image/**
+      - .github/workflows/runner-image.yml
+permissions:
+  contents: read
+jobs:
+  image:
+    name: image (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: podman build --platform ${{ matrix.platform }} --file runner-image/Containerfile --tag action-runner:test runner-image
+      - name: Test the image
+        run: |
+          podman run --rm \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --shm-size 256m \
+            --tmpfs /home/runner/_diag:rw,exec,nosuid,mode=1777,size=64m \
+            --volume "$GITHUB_WORKSPACE/runner-image/test.sh:/test.sh:ro" \
+            action-runner:test /bin/sh /test.sh
+          podman run --rm \
+            --cpus 1 \
+            --env EXPECT_CPUS=1 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --shm-size 256m \
+            --tmpfs /home/runner/_diag:rw,exec,nosuid,mode=1777,size=64m \
+            --volume "$GITHUB_WORKSPACE/runner-image/test.sh:/test.sh:ro" \
+            action-runner:test /bin/sh /test.sh
