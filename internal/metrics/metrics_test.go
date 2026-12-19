@@ -11,6 +11,7 @@ import (
 
 	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/metrics"
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
 // newRegistry returns a registry of version v1.2.3 whose clock stands still.
@@ -37,6 +38,51 @@ func TestTheBuildInfoCarriesTheVersion(t *testing.T) {
 # TYPE runner_scaler_build_info gauge
 runner_scaler_build_info{version="v1.2.3"} 1
 `, "runner_scaler_build_info")
+}
+
+func TestContainerResourcesExposeBoundedPrometheusSeries(t *testing.T) {
+	registry := newRegistry(t)
+	registry.ContainerResources("medium", runner.ContainerResources{})
+	registry.ContainerResources("medium", runner.ContainerResources{Samples: 1, MemoryPeakBytes: 1024, OOMKills: 2})
+	registry.ContainerResources("medium", runner.ContainerResources{Samples: 2, MemoryPeakBytes: 2048, CPUMeanCores: 1.5})
+	families, err := registry.Gatherer().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const memory = "runner_scaler_container_memory_peak_bytes"
+	const cpu = "runner_scaler_container_cpu_mean_cores"
+	const oom = "runner_scaler_container_oom_kills_total"
+	want := map[string]float64{memory: 3072, cpu: 1.5, oom: 2}
+	for _, family := range families {
+		sum, exists := want[family.GetName()]
+		if !exists {
+			continue
+		}
+		series := family.GetMetric()
+		if len(series) != 1 || len(series[0].GetLabel()) != 1 ||
+			series[0].GetLabel()[0].GetName() != "runner_class" || series[0].GetLabel()[0].GetValue() != "medium" {
+			t.Fatalf("unexpected series for %s: %v", family.GetName(), series)
+		}
+		metric := series[0]
+		got := metric.GetCounter().GetValue()
+		if histogram := metric.GetHistogram(); histogram != nil {
+			got = histogram.GetSampleSum()
+			count := uint64(1)
+			if family.GetName() == memory {
+				count = 2
+			}
+			if histogram.GetSampleCount() != count {
+				t.Errorf("count for %s = %d, want %d", family.GetName(), histogram.GetSampleCount(), count)
+			}
+		}
+		if got != sum {
+			t.Errorf("sum for %s = %f, want %f", family.GetName(), got, sum)
+		}
+		delete(want, family.GetName())
+	}
+	if len(want) > 0 {
+		t.Errorf("missing metric families: %v", want)
+	}
 }
 
 func TestTheMaximumOfEachClassIsAGauge(t *testing.T) {
