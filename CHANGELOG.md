@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.1.0](https://github.com/arcorbis/action-runner-scaler/compare/v2.0.0...v2.1.0) (2026-12-19)
+
+
+### Features
+
+* **ci:** open the develop release pull request ([#143](https://github.com/arcorbis/action-runner-scaler/issues/143)) ([0e86ab0](https://github.com/arcorbis/action-runner-scaler/commit/0e86ab0771bb7e280cd993f9b6f764bab1e33d20))
+* **runner:** own the runner image and add security scans ([#142](https://github.com/arcorbis/action-runner-scaler/issues/142)) ([3b35e19](https://github.com/arcorbis/action-runner-scaler/commit/3b35e19e57423c903959329e3879e2ee7ef421fc))
+* **runner:** report resource usage at job completion ([#148](https://github.com/arcorbis/action-runner-scaler/issues/148)) ([c1cc89d](https://github.com/arcorbis/action-runner-scaler/commit/c1cc89d353c1fe335310a56aaa1cd5f54521e130))
+
 ## [2.0.0](https://github.com/arcorbis/action-runner-scaler/compare/v1.5.1...v2.0.0) (2026-12-17)
 
 
