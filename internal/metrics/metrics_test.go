@@ -11,6 +11,7 @@ import (
 
 	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/metrics"
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
 // newRegistry returns a registry of version v1.2.3 whose clock stands still.
@@ -37,6 +38,62 @@ func TestTheBuildInfoCarriesTheVersion(t *testing.T) {
 # TYPE runner_scaler_build_info gauge
 runner_scaler_build_info{version="v1.2.3"} 1
 `, "runner_scaler_build_info")
+}
+
+func TestContainerResourcesExposeBoundedPrometheusSeries(t *testing.T) {
+	registry := newRegistry(t)
+	registry.ContainerResources("medium", runner.ContainerResources{})
+	registry.ContainerResources("medium", runner.ContainerResources{Samples: 1, MemoryMinBytes: 512, MemoryPeakBytes: 1024, OOMKills: 2})
+	registry.ContainerResources("medium", runner.ContainerResources{
+		Samples: 2, MemoryMinBytes: 1024, MemoryMeanBytes: 1536, MemoryPeakBytes: 2048,
+		CPUMinCores: 1, CPUMeanCores: 1.5, CPUMaxCores: 2,
+	})
+	families, err := registry.Gatherer().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const memory = "runner_scaler_container_memory_bytes"
+	const cpu = "runner_scaler_container_cpu_cores"
+	const oom = "runner_scaler_container_oom_kills_total"
+	type observation struct {
+		sum   float64
+		count uint64
+	}
+	want := map[string]observation{
+		memory + "/minimum": {1536, 2}, memory + "/mean": {1536, 1}, memory + "/peak": {3072, 2},
+		cpu + "/minimum": {1, 1}, cpu + "/mean": {1.5, 1}, cpu + "/maximum": {2, 1},
+		oom: {sum: 2},
+	}
+	for _, family := range families {
+		name := family.GetName()
+		if name != memory && name != cpu && name != oom {
+			continue
+		}
+		for _, series := range family.GetMetric() {
+			labels := series.GetLabel()
+			if len(labels) == 0 || labels[0].GetName() != "runner_class" || labels[0].GetValue() != "medium" {
+				t.Fatalf("unexpected labels for %s: %v", name, labels)
+			}
+			key := name
+			got := observation{sum: series.GetCounter().GetValue()}
+			if histogram := series.GetHistogram(); histogram != nil {
+				if len(labels) != 2 || labels[1].GetName() != "statistic" {
+					t.Fatalf("unexpected histogram labels for %s: %v", name, labels)
+				}
+				key += "/" + labels[1].GetValue()
+				got = observation{sum: histogram.GetSampleSum(), count: histogram.GetSampleCount()}
+			} else if len(labels) != 1 {
+				t.Fatalf("unexpected counter labels for %s: %v", name, labels)
+			}
+			if expected, exists := want[key]; !exists || got != expected {
+				t.Errorf("observation for %s = %+v, want %+v", key, got, expected)
+			}
+			delete(want, key)
+		}
+	}
+	if len(want) > 0 {
+		t.Errorf("missing metric series: %v", want)
+	}
 }
 
 func TestTheMaximumOfEachClassIsAGauge(t *testing.T) {

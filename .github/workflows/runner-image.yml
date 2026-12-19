@@ -41,6 +41,7 @@ jobs:
             action-runner:test /bin/sh /test.sh
           podman run --rm \
             --cpus 1 \
+            --memory 2048m \
             --env EXPECT_CPUS=1 \
             --cap-drop ALL \
             --security-opt no-new-privileges \
