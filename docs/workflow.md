@@ -8,6 +8,12 @@ Overrides of this repository. Every other value is the default of the `arcorbis-
 |---|---|
 | Project URL | https://github.com/orgs/arcorbis/projects/2 |
 
+## Issue forms
+
+| Key | Value |
+|---|---|
+| Forms directory | `.github/ISSUE_TEMPLATE/` of `arcorbis/.github` |
+
 ## Agents
 
 | Key | Value |
