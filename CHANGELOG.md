@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.1](https://github.com/arcorbis/action-runner-scaler/compare/v2.1.0...v2.1.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ci:** set the runner image release test memory limit ([#150](https://github.com/arcorbis/action-runner-scaler/issues/150)) ([a51ae76](https://github.com/arcorbis/action-runner-scaler/commit/a51ae767cf53f9d850175713b06c956eaf5b94b6))
+
 ## [2.1.0](https://github.com/arcorbis/action-runner-scaler/compare/v2.0.0...v2.1.0) (2026-12-19)
 
 
