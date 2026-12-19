@@ -105,6 +105,8 @@ RUN gpasswd -d runner sudo \
     && chown runner:docker "${RUNNER_TOOL_CACHE}"
 
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/runner-entrypoint
+COPY --chmod=0755 report-resources.sh /usr/local/bin/report-resources.sh
+ENV ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/bin/report-resources.sh
 
 USER runner
 

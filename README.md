@@ -234,4 +234,6 @@ In a container, `metrics.listen` is `0.0.0.0:<port>`, and the port is published 
 
 The `runner-image` directory builds the Linux runner image. It includes Node in the runner tool cache, GitHub CLI, jq, yq and Chromium system libraries. Jobs install other toolchains as needed. CI builds and tests both Linux architectures on GitHub-hosted runners.
 
+The image reports the container's peak memory, memory limit, memory events and CPU statistics in the GitHub Actions `Complete runner` log. The report requires the runner process to survive until job completion.
+
 A published release builds and tests both architectures and publishes `ghcr.io/arcorbis/action-runner-scaler/runner:<version>`. The release notes record the manifest digest. Hosts can continue using an existing pinned image until they explicitly update their configuration.

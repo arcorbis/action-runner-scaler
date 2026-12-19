@@ -77,6 +77,14 @@ rm -f "$probe"
 if [ -n "$EXPECT_CPUS" ]; then
     nproc_count="$(nproc)"
     [ "$nproc_count" = "$EXPECT_CPUS" ] || fail "nproc is not $EXPECT_CPUS: $nproc_count"
+
+    hook=${ACTIONS_RUNNER_HOOK_JOB_COMPLETED:-}
+    [ -x "$hook" ] || fail "the completed-job hook is missing or not executable"
+    resources=$(sh -e "$hook") || fail "the completed-job hook failed"
+    printf '%s\n' "$resources" | grep -Eq '^Peak memory \(bytes\): [1-9][0-9]*$' || fail "peak memory is missing"
+    printf '%s\n' "$resources" | grep -Fxq 'Memory limit (bytes): 2147483648' || fail "the 2 GiB limit is missing"
+    printf '%s\n' "$resources" | grep -Eq '^oom_kill [0-9]+$' || fail "OOM events are missing"
+    printf '%s\n' "$resources" | grep -Eq '^usage_usec [0-9]+$' || fail "CPU usage is missing"
 fi
 
 echo "all checks passed"
