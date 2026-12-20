@@ -14,6 +14,8 @@ const (
 	AttributeScaleSetLabels      = "runner.scale_set.labels"
 	AttributeReplacedLabels      = "runner.scale_set.replaced_labels"
 	AttributeRunnerID            = "runner.id"
+	AttributeOnlineDuration      = "runner.online.duration"
+	AttributeOfflineDuration     = "runner.offline.duration"
 	AttributeExitCode            = "process.exit.code"
 	AttributeDuration            = "runner.duration"
 	AttributeBusy                = "runner.busy"

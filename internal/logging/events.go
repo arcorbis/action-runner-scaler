@@ -15,6 +15,8 @@ const (
 	EventJobCompleted          = "job.completed"
 	EventSessionCloseFailed    = "session.close.failed"
 	EventListenerMessage       = "listener.message"
+	EventRunnerOnline          = "runner.online"
+	EventRunnerOffline         = "runner.offline"
 	EventRunnerStarted         = "runner.started"
 	EventRunnerAdopted         = "runner.adopted"
 	EventRunnerContainerExited = "runner.container.exited"

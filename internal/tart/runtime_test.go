@@ -469,3 +469,24 @@ func TestAPanicAfterTheSessionIsLoggedAndEndsTheProcess(t *testing.T) {
 		t.Errorf("the stack does not name the fake and the session goroutine:\n%s", trace)
 	}
 }
+
+func TestRunSignalsOnlineFromSSHOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.commands.SSHOutput = "2026-01-02 15:04:05Z: Listening for Jobs\r\n"
+		req := request()
+		online := make(chan struct{})
+		req.Online = func() { close(online) }
+		exited, err := r.runtime.Run(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.commands.End(1, 0)
+		<-exited
+		select {
+		case <-online:
+		default:
+			t.Fatal("SSH output did not signal readiness")
+		}
+	})
+}

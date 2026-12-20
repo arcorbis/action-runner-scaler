@@ -250,16 +250,17 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 		release()
 		return false, fmt.Errorf("name a runner: %w", err)
 	}
-	exited, err := s.launch(ctx, name)
+	online := make(chan struct{})
+	exited, err := s.launch(ctx, name, sync.OnceFunc(func() { close(online) }))
 	if err != nil {
 		release()
 		return false, fmt.Errorf("start runner %s: %w", name, err)
 	}
-	s.track(ctx, logging.EventRunnerStarted, name, false, exited, release)
+	s.track(ctx, logging.EventRunnerStarted, name, false, exited, online, release)
 	return true, nil
 }
 
-func (s *Scaler) launch(ctx context.Context, name string) (<-chan struct{}, error) {
+func (s *Scaler) launch(ctx context.Context, name string, online func()) (<-chan struct{}, error) {
 	config, err := s.config.Registrations.JITConfig(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("generate the JIT configuration: %w", err)
@@ -272,6 +273,7 @@ func (s *Scaler) launch(ctx context.Context, name string) (<-chan struct{}, erro
 		Class:     s.config.Class,
 		Image:     s.config.Image,
 		JITConfig: config,
+		Online:    online,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("run the container: %w", err)
@@ -294,7 +296,7 @@ func (zeroes) Read(p []byte) (int, error) {
 // A runner that exits before it took a job, unless the end of ctx caused the exit, is removed from GitHub.
 // An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit.
 // A panic in the exit watcher is written as scaler.panicked and exits the process.
-func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited <-chan struct{}, release func()) {
+func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited, online <-chan struct{}, release func()) {
 	entry := &tracked{started: time.Now(), busy: busy}
 	s.countedMu.Lock()
 	s.counted[name] = entry
@@ -303,6 +305,9 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 	s.logger.Info(strings.ReplaceAll(event, ".", " "), s.runnerAttributes(event, name)...)
 	go func() {
 		defer logging.Recover(s.logger)
+		if online != nil {
+			s.watchOnline(ctx, name, entry.started, online, exited)
+		}
 		<-exited
 		s.running.Add(-1)
 		s.countedMu.Lock()
@@ -403,7 +408,7 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("wait for container %s: %w", name, err))
 			continue
 		}
-		s.track(ctx, logging.EventRunnerAdopted, name, true, exited, release)
+		s.track(ctx, logging.EventRunnerAdopted, name, true, exited, nil, release)
 	}
 	return errors.Join(failures...)
 }

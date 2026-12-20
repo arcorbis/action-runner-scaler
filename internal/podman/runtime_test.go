@@ -693,3 +693,20 @@ func TestRunReportsWhenTheMachineStoppedWithoutAnExitCode(t *testing.T) {
 		t.Errorf("runner.exit.cause = %q, want machine_stopped", cause)
 	}
 }
+
+func TestRunSignalsOnlineFromRunnerOutput(t *testing.T) {
+	r := newRig(t, podmantest.Stdout+"=2026-01-02 15:04:05Z: Listening for Jobs\n")
+	request := runRequest(t)
+	online := make(chan struct{})
+	request.Online = func() { close(online) }
+	exited, err := r.runtime.Run(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitClosed(t, exited)
+	select {
+	case <-online:
+	default:
+		t.Fatal("runner output did not signal readiness")
+	}
+}
