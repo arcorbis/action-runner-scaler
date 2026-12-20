@@ -71,6 +71,8 @@ A failed check installs nothing. The command writes the new binary next to the o
 
 A host without network access to the GitHub API installs the release binary over the old one by hand and runs the restart command above.
 
+Stop the scaler service before running `action-runner-scaler kill-all --config /absolute/path/config.json --force`. This interrupts jobs on the host’s managed Podman containers and configured Tart clones. The command leaves base images and unrelated workloads in place. Restart the service to accept jobs again.
+
 A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `runner.class.paused` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs each step as `repair.step.done` or `repair.step.failed` without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
 
 A runner that exits before it takes a job, an early exit or an idle stop, stays registered on GitHub, offline. The scaler finds it by name in its scale set, removes it and logs `runner.removed`; a failed removal logs `runner.remove.failed` and the class keeps serving. An adopted runner, and a runner that exits after the scaler was cancelled, is left to GitHub, which removes an ephemeral runner that stays offline for more than a day.
