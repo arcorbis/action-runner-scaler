@@ -479,6 +479,29 @@ func TestStopFailureNamesTheContainer(t *testing.T) {
 	}
 }
 
+func TestStopRetriesAStaleContainerByFullID(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	binary := filepath.Join(t.TempDir(), "podman")
+	script := `#!/bin/sh
+case "$*" in
+  'rm --force --ignore -- ` + testRunner + `') exit 125 ;;
+  'ps --all --no-trunc --filter name=^` + testRunner + `$ --format {{.ID}}') printf '%s\n' '` + id + `' ;;
+  'rm --force --ignore -- ` + id + `') exit 0 ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := podman.New(binary, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Stop(t.Context(), testRunner); err != nil {
+		t.Fatalf("Stop did not retry with the full container ID: %v", err)
+	}
+}
+
 func TestWaitWatchesTheContainerWithExactArguments(t *testing.T) {
 	r := newRig(t)
 	r.runtime = withEnvironment(t, r, r.gated()...)

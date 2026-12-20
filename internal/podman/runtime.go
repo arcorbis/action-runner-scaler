@@ -3,11 +3,14 @@ package podman
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -112,10 +115,22 @@ func (r *Runtime) Wait(ctx context.Context, name string) (<-chan struct{}, error
 
 // Stop removes the container of that name, running or not. A missing container is no error.
 func (r *Runtime) Stop(ctx context.Context, name string) error {
-	if _, err := r.output(ctx, "rm", "--force", "--ignore", "--", name); err != nil {
-		return fmt.Errorf("stop container %s: %w", name, err)
+	_, removeErr := r.output(ctx, "rm", "--force", "--ignore", "--", name)
+	if removeErr == nil {
+		return nil
 	}
-	return nil
+
+	// A stale container may appear in ps even though the store cannot resolve its name.
+	filter := "name=^" + regexp.QuoteMeta(name) + "$"
+	output, err := r.output(ctx, "ps", "--all", "--no-trunc", "--filter", filter, "--format", "{{.ID}}")
+	id := strings.TrimSpace(output)
+	if _, decodeErr := hex.DecodeString(id); err == nil && decodeErr == nil && len(id) == 64 {
+		_, err = r.output(ctx, "rm", "--force", "--ignore", "--", id)
+		if err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("stop container %s: %w", name, errors.Join(removeErr, err))
 }
 
 // List returns the names of the containers of a size class, running or not.
