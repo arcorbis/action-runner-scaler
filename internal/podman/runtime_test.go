@@ -257,7 +257,7 @@ func TestRunIsNotBoundToItsContext(t *testing.T) {
 
 func TestRunLogsANonZeroExitCodeAtWarnWithTheRunnerID(t *testing.T) {
 	r := newRig(t)
-	r.runtime = withEnvironment(t, r, podmantest.Exit+"=127")
+	r.runtime = withEnvironment(t, r, podmantest.Exit+"=127", podmantest.Stderr+"=connection refused "+sentinel)
 	exited, err := r.runtime.Run(context.Background(), runRequest(t))
 	if err != nil {
 		t.Fatal(err)
@@ -270,6 +270,9 @@ func TestRunLogsANonZeroExitCodeAtWarnWithTheRunnerID(t *testing.T) {
 	}
 	if got := record.Attributes["process.exit.code"].Any(); got != int64(127) {
 		t.Errorf("process.exit.code = %v, want 127", got)
+	}
+	if got := record.Attributes["runner.exit.cause"].String(); got != "connection_refused" {
+		t.Errorf("runner.exit.cause = %q, want connection_refused", got)
 	}
 	if got := record.Attributes["runner.id"].String(); got != "abcdef012345" {
 		t.Errorf("runner.id = %q, want the suffix of the name", got)
@@ -662,4 +665,31 @@ func withEnvironment(t *testing.T, r *rig, extra ...string) *podman.Runtime {
 	}
 	runtime.Logger = r.runtime.Logger
 	return runtime
+}
+
+func TestRunReportsWhenTheMachineStoppedWithoutAnExitCode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "podman")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\ncase \"$1\" in\nrun) kill -KILL $$ ;;\nmachine) echo stopped ;;\nesac\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{logs: loggingtest.New()}
+	var err error
+	r.runtime, err = podman.New(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.runtime.MachineName = "test-machine"
+	r.runtime.Logger = r.logs.Logger()
+	exited, err := r.runtime.Run(context.Background(), runRequest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitClosed(t, exited)
+	record := r.containerExit(t)
+	if code := record.Attributes["process.exit.code"].Int64(); code != -1 {
+		t.Errorf("process.exit.code = %d, want -1", code)
+	}
+	if cause := record.Attributes["runner.exit.cause"].String(); cause != "machine_stopped" {
+		t.Errorf("runner.exit.cause = %q, want machine_stopped", cause)
+	}
 }

@@ -98,7 +98,7 @@ func TestAFailedOutputWithoutErrorOutputIsItsExitStatus(t *testing.T) {
 func TestStartWritesTheInputClosesItAndReportsTheExitCode(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "record")
 	path, environment := program(t, childRecord+"="+record, childExit+"=4")
-	exitCode, err := tart.System{Environment: environment}.Start(path, []string{"-o", "BatchMode=yes"}, "canary-jit\n")
+	exitCode, err := tart.System{Environment: environment}.Start(path, []string{"-o", "BatchMode=yes"}, "canary-jit\n", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestStartWritesTheInputClosesItAndReportsTheExitCode(t *testing.T) {
 
 func TestStartOfAMissingProgramFails(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent")
-	if _, err := (tart.System{}).Start(missing, nil, ""); err == nil {
+	if _, err := (tart.System{}).Start(missing, nil, "", nil); err == nil {
 		t.Fatal("Start of a missing program = nil error")
 	}
 }

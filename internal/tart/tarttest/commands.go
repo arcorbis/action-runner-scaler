@@ -3,6 +3,7 @@ package tarttest
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -22,10 +23,11 @@ type Start struct {
 // Set the exported fields before the first call.
 type Commands struct {
 	// Image is the local VM listed beside the clones.
-	Image string
-	IP    string
-	Errs  map[string]error
-	Hang  map[string]bool
+	Image     string
+	IP        string
+	SSHOutput string
+	Errs      map[string]error
+	Hang      map[string]bool
 
 	mu     sync.Mutex
 	calls  []string
@@ -73,13 +75,16 @@ func (f *Commands) Output(ctx context.Context, path string, arguments ...string)
 }
 
 // Start records the process and returns its exit code channel, which End feeds.
-func (f *Commands) Start(path string, arguments []string, input string) (<-chan int, error) {
+func (f *Commands) Start(path string, arguments []string, input string, output io.Writer) (<-chan int, error) {
 	call := join(path, arguments)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, call)
 	if err := f.Errs[call]; err != nil {
 		return nil, err
+	}
+	if output != nil {
+		_, _ = io.WriteString(output, f.SSHOutput)
 	}
 	end := make(chan int, 1)
 	f.starts = append(f.starts, Start{Call: call, Input: input})

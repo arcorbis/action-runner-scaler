@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Commands runs the tart and ssh processes of the runtime.
@@ -14,7 +16,7 @@ type Commands interface {
 	Output(ctx context.Context, path string, arguments ...string) (string, error)
 	// Start starts the program, writes input to its standard input and closes it. It returns once the process started.
 	// The process is not bound to a context. The channel receives the exit code, -1 for a signal, then closes.
-	Start(path string, arguments []string, input string) (exitCode <-chan int, err error)
+	Start(path string, arguments []string, input string, output io.Writer) (exitCode <-chan int, err error)
 }
 
 // System runs the programs on this host, each in the environment given and nothing of the scaler's own.
@@ -38,11 +40,13 @@ func (s System) Output(ctx context.Context, path string, arguments ...string) (s
 	return stdout.String(), nil
 }
 
-// Start starts the program with input on its standard input. Its output is discarded.
-func (s System) Start(path string, arguments []string, input string) (<-chan int, error) {
+// Start starts the program with input on its standard input. Both output streams use output.
+func (s System) Start(path string, arguments []string, input string, output io.Writer) (<-chan int, error) {
 	command := exec.Command(path, arguments...)
 	command.Env = s.Environment
 	command.Stdin = strings.NewReader(input)
+	command.Stdout, command.Stderr = output, output
+	command.WaitDelay = 3 * time.Second
 	if err := command.Start(); err != nil {
 		return nil, err
 	}

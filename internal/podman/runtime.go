@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
@@ -26,6 +27,8 @@ const (
 type Runtime struct {
 	// Logger receives one record per container exit and per repair step. Nil discards them.
 	Logger *slog.Logger
+	// MachineName is the configured machine, empty when Podman runs directly on the host.
+	MachineName string
 	// Metrics counts each non-zero exit and each failed repair step. Nil counts nothing.
 	Metrics Recorder
 
@@ -54,7 +57,7 @@ func New(path string, environment []string) (*Runtime, error) {
 
 // Run builds the invocation of the request and starts `podman` with its arguments, in the base environment plus the environment of the invocation.
 // It returns once the process started. The process is not bound to ctx: a shutdown never kills a runner in its job.
-// Its output is discarded. exited is closed after the process ended and its exit code was logged, and counted when it is not 0.
+// exited is closed after the process ended and its exit was logged.
 func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{}, error) {
 	invocation, err := BuildInvocation(request)
 	if err != nil {
@@ -63,6 +66,9 @@ func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{
 	name := request.Name
 	command := exec.Command(r.path, invocation.Arguments...)
 	command.Env = r.childEnvironment(invocation.Environment)
+	var output logging.ExitOutput
+	command.Stdout, command.Stderr = &output, &output
+	command.WaitDelay = 3 * time.Second
 	if err := command.Start(); err != nil {
 		return nil, fmt.Errorf("start podman for runner %s: %w", name, err)
 	}
@@ -81,17 +87,32 @@ func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{
 		// ExitCode is -1 for a process killed by a signal.
 		code := command.ProcessState.ExitCode()
 		level := slog.LevelInfo
+		attributes := []any{logging.Event(logging.EventRunnerContainerExited),
+			slog.String(logging.AttributeRunnerID, runner.ID(name)), slog.Int(logging.AttributeExitCode, code)}
+		cause := output.Cause()
 		if code != 0 {
 			level = slog.LevelWarn
+			if r.machineStopped() {
+				cause = logging.ExitMachineStopped
+			}
+			attributes = append(attributes, logging.ExitCauseAttribute(cause))
 			recorderOr(r.Metrics).NonZeroExit(request.Class.Name)
 		}
-		r.logger().Log(context.Background(), level, "runner container exited",
-			logging.Event(logging.EventRunnerContainerExited),
-			slog.String(logging.AttributeRunnerID, runner.ID(name)),
-			slog.Int(logging.AttributeExitCode, code))
+		r.logger().Log(context.Background(), level, "runner container exited", attributes...)
 		close(exited)
 	}()
 	return exited, nil
+}
+
+// machineStopped checks the VM separately from the container process, including exits without a status.
+func (r *Runtime) machineStopped() bool {
+	if r.MachineName == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	state, err := r.Output(ctx, "machine", "inspect", "--format", "{{.State}}", r.MachineName)
+	return err == nil && strings.TrimSpace(state) == "stopped"
 }
 
 // Wait starts `podman wait` for the container of that name. The returned channel is closed when that process ends,

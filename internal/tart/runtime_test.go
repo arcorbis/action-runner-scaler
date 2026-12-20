@@ -137,11 +137,18 @@ func TestTheJITConfigurationIsOnlyOnTheStandardInputOfSSH(t *testing.T) {
 
 func TestTheEndOfTheSessionIsLoggedWithItsExitCode(t *testing.T) {
 	for _, c := range []struct {
-		code  int
-		level slog.Level
-	}{{0, slog.LevelInfo}, {1, slog.LevelWarn}, {-1, slog.LevelWarn}} {
+		code   int
+		level  slog.Level
+		output string
+		cause  string
+	}{
+		{0, slog.LevelInfo, "", ""},
+		{1, slog.LevelWarn, "token not yet valid " + jitConfig, "clock_skew"},
+		{-1, slog.LevelWarn, "", "unknown"},
+	} {
 		synctest.Test(t, func(t *testing.T) {
 			r := newRig(t)
+			r.commands.SSHOutput = c.output
 			if _, err := r.runtime.Run(context.Background(), request()); err != nil {
 				t.Fatal(err)
 			}
@@ -155,6 +162,11 @@ func TestTheEndOfTheSessionIsLoggedWithItsExitCode(t *testing.T) {
 			if got.Level != c.level || got.Attributes["process.exit.code"].Int64() != int64(c.code) || got.Attributes["runner.id"].String() != "0a1b2c3d" {
 				t.Errorf("exit %d logged as %s %v, want %s with the code and the runner ID", c.code, got.Level, got.Attributes, c.level)
 			}
+			cause, present := got.Attributes["runner.exit.cause"]
+			if present != (c.cause != "") || (present && cause.String() != c.cause) {
+				t.Errorf("runner.exit.cause = %v, want %q", cause, c.cause)
+			}
+			r.logs.CheckAll(t, jitConfig, host)
 		})
 	}
 }
