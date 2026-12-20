@@ -82,7 +82,8 @@ func (r *Runtime) Run(ctx context.Context, request runner.Request) (<-chan struc
 		return nil, err
 	}
 	name := request.Name
-	session, err := r.boot(ctx, name, request.JITConfig)
+	var output logging.ExitOutput
+	session, err := r.boot(ctx, name, request.JITConfig, &output)
 	if err != nil {
 		if removeErr := r.Stop(context.WithoutCancel(ctx), name); removeErr != nil {
 			return nil, errors.Join(err, removeErr)
@@ -94,12 +95,15 @@ func (r *Runtime) Run(ctx context.Context, request runner.Request) (<-chan struc
 		defer logging.Recover(r.logger())
 		code := <-session
 		level := slog.LevelInfo
+		attributes := []any{logging.Event(logging.EventRunnerVMExited),
+			slog.String(logging.AttributeRunnerID, runner.ID(name)), slog.Int(logging.AttributeExitCode, code)}
+		cause := output.Cause()
 		if code != 0 {
 			level = slog.LevelWarn
+			attributes = append(attributes, logging.ExitCauseAttribute(cause))
 			r.metrics().NonZeroExit(request.Class.Name)
 		}
-		r.logger().Log(context.Background(), level, "runner vm exited", logging.Event(logging.EventRunnerVMExited),
-			slog.String(logging.AttributeRunnerID, runner.ID(name)), slog.Int(logging.AttributeExitCode, code))
+		r.logger().Log(context.Background(), level, "runner vm exited", attributes...)
 		removeCtx, cancel := context.WithTimeout(context.Background(), removeTimeout)
 		defer cancel()
 		if err := r.Stop(removeCtx, name); err != nil {
@@ -113,11 +117,11 @@ func (r *Runtime) Run(ctx context.Context, request runner.Request) (<-chan struc
 }
 
 // boot clones and starts the VM, then starts the SSH session of the runner and returns its exit code channel.
-func (r *Runtime) boot(ctx context.Context, name, jitConfig string) (<-chan int, error) {
+func (r *Runtime) boot(ctx context.Context, name, jitConfig string, outputTail *logging.ExitOutput) (<-chan int, error) {
 	if _, err := r.config.Commands.Output(ctx, r.config.TartPath, "clone", r.config.Image, name); err != nil {
 		return nil, fmt.Errorf("clone the runner image into vm %s: %w", name, err)
 	}
-	if _, err := r.config.Commands.Start(r.config.TartPath, []string{"run", "--no-graphics", name}, ""); err != nil {
+	if _, err := r.config.Commands.Start(r.config.TartPath, []string{"run", "--no-graphics", name}, "", nil); err != nil {
 		return nil, fmt.Errorf("start vm %s: %w", name, err)
 	}
 	ipCtx, cancel := context.WithTimeout(ctx, r.config.BootTimeout+ipMargin)
@@ -138,7 +142,7 @@ func (r *Runtime) boot(ctx context.Context, name, jitConfig string) (<-chan int,
 		"-o", "UserKnownHostsFile=/dev/null",
 		r.config.GuestUser + "@" + address.String(),
 		remoteCommand,
-	}, jitConfig+"\n")
+	}, jitConfig+"\n", outputTail)
 	if err != nil {
 		return nil, fmt.Errorf("start the runner in vm %s: %w", name, err)
 	}

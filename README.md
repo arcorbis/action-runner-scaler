@@ -177,9 +177,9 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `listener.message` | as the library writes it | `runner.class`, `runner.scale_set.id`, and the library's attributes, under `listener.` |
 | `runner.started` | INFO | `runner.id`, `runner.class` |
 | `runner.adopted` | INFO | `runner.id`, `runner.class` |
-| `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` |
+| `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code`, `runner.exit.cause` on WARN |
 | `runner.container.resources` | INFO | `runner.id`, `runner.class`, sample count and duration, memory minimum, peak, mean and limit in bytes, observed OOM kills, CPU time and throttled time in seconds, and minimum, maximum and mean CPU usage in cores |
-| `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session in the macOS VM |
+| `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session, `runner.exit.cause` on WARN |
 | `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
 | `runner.exited` | INFO | `runner.id`, `runner.class`, `runner.duration`, `runner.busy` |
 | `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `surplus`), `runner.idle.duration` (idle only) |

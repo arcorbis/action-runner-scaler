@@ -237,6 +237,9 @@ func newPodmanRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger,
 	if cfg.Podman.Machine == "" {
 		return podmanParts{runtime: runtime, repairer: runtime}, nil
 	}
+	if containers, ok := runtime.(*podman.Runtime); ok {
+		containers.MachineName = cfg.Podman.Machine
+	}
 	wrapped, err := podman.NewMachine(cfg.Podman.Machine, cfg.Podman.MachineIdleDelay, runtime, runtime)
 	if err != nil {
 		return podmanParts{}, err
