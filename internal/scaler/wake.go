@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 )
 
 // StopForResume stops idle runners while leaving busy runners to finish.
@@ -23,6 +26,7 @@ func (s *Scaler) StopForResume(ctx context.Context) error {
 			continue
 		}
 		r.stopping = true
+		s.logger.Info("runner stopped", s.runnerAttributes(logging.EventRunnerStopped, name, slog.String(logging.AttributeStopReason, logging.StopReasonHostResumed))...)
 	}
 	return errors.Join(failures...)
 }

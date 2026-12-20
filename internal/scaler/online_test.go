@@ -1,6 +1,8 @@
 package scaler_test
 
 import (
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -61,4 +63,25 @@ func TestRunnerReadiness(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestOnlineCallbackUsesTimeBeforeRuntimeRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		var launch time.Time
+		r.config.Online = func(started time.Time) { launch = started }
+		var err error
+		r.scaler, err = scaler.New(r.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.runtime.OnRun = func(runner.Request) { time.Sleep(time.Second) }
+		before := time.Now()
+		r.startRunners(t, 1)
+		r.runtime.Requests()[0].Online()
+		synctest.Wait()
+		if launch.IsZero() || launch.After(before) {
+			t.Fatalf("launch %v, before %v", launch, before)
+		}
+	})
 }

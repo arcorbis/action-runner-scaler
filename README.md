@@ -184,12 +184,13 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session, `runner.exit.cause` on WARN |
 | `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
 | `runner.exited` | INFO | `runner.id`, `runner.class`, `runner.duration`, `runner.busy` |
-| `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `surplus`), `runner.idle.duration` (idle only) |
+| `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `surplus`, `host_resumed`), `runner.idle.duration` (idle only) |
 | `runner.removed` | INFO | `runner.id`, `runner.class`; written when GitHub removed the registration of a runner that exited before it took a job |
 | `runner.remove.failed` | ERROR | `runner.id`, `runner.class`, `error.type`, `exception.*` |
 | `runner.class.paused` | ERROR | `runner.id`, `runner.class`, `runner.early_exits`, `runner.pause.duration` |
 | `repair.step.done` | INFO | `runner.class`, `runner.repair.step` (`system_check`, `pull`) |
 | `repair.step.failed` | ERROR | `runner.class`, `runner.repair.step`, `error.type`, `exception.*` |
+| `host.recovered` | INFO | `host.recovery.duration` |
 | `host.resumed` | WARN | `host.sleep.duration` |
 | `host.recovery.failed` | ERROR | error attributes |
 | `machine.clock.skewed` | WARN | `runner.machine.clock.skew` |

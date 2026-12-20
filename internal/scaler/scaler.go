@@ -67,6 +67,8 @@ type Config struct {
 	Metrics Metrics
 	// Now is the clock of the crash-loop breaker. Nil reads the system clock.
 	Now func() time.Time
+	// Online is called when a new runner becomes online, with the time its launch began.
+	Online func(time.Time)
 	// Random is the source of the runner name suffix. Nil reads from the system random generator.
 	Random io.Reader
 	// Logger receives one record per runner start, adoption, stop, exit and removal, and per pause of the class. Nil discards them.
@@ -263,12 +265,13 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 		return false, fmt.Errorf("name a runner: %w", err)
 	}
 	online := make(chan struct{})
+	launched := time.Now()
 	exited, err := s.launch(ctx, name, sync.OnceFunc(func() { close(online) }))
 	if err != nil {
 		release()
 		return false, fmt.Errorf("start runner %s: %w", name, err)
 	}
-	s.track(ctx, logging.EventRunnerStarted, name, false, exited, online, release)
+	s.track(ctx, logging.EventRunnerStarted, name, false, exited, online, release, launched)
 	return true, nil
 }
 
@@ -308,7 +311,7 @@ func (zeroes) Read(p []byte) (int, error) {
 // A runner that exits before it took a job, unless the end of ctx caused the exit, is removed from GitHub.
 // An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit.
 // A panic in the exit watcher is written as scaler.panicked and exits the process.
-func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited, online <-chan struct{}, release func()) {
+func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited, online <-chan struct{}, release func(), launched time.Time) {
 	entry := &tracked{started: time.Now(), busy: busy}
 	s.countedMu.Lock()
 	s.counted[name] = entry
@@ -318,7 +321,7 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 	go func() {
 		defer logging.Recover(s.logger)
 		if online != nil {
-			s.watchOnline(ctx, name, entry.started, online, exited)
+			s.watchOnline(ctx, name, entry.started, launched, online, exited)
 		}
 		<-exited
 		s.running.Add(-1)
@@ -420,7 +423,7 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("wait for container %s: %w", name, err))
 			continue
 		}
-		s.track(ctx, logging.EventRunnerAdopted, name, true, exited, nil, release)
+		s.track(ctx, logging.EventRunnerAdopted, name, true, exited, nil, release, time.Time{})
 	}
 	return errors.Join(failures...)
 }

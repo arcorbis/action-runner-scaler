@@ -9,7 +9,7 @@ import (
 
 const onlineTimeout = 2 * time.Minute
 
-func (s *Scaler) watchOnline(ctx context.Context, name string, started time.Time, online, exited <-chan struct{}) {
+func (s *Scaler) watchOnline(ctx context.Context, name string, started, launched time.Time, online, exited <-chan struct{}) {
 	timer := time.NewTimer(time.Until(started.Add(onlineTimeout)))
 	defer timer.Stop()
 	deadline := timer.C
@@ -22,6 +22,9 @@ func (s *Scaler) watchOnline(ctx context.Context, name string, started time.Time
 		case <-online:
 			s.logger.Info("runner online", s.runnerAttributes(logging.EventRunnerOnline, name,
 				logging.Seconds(logging.AttributeOnlineDuration, time.Since(started)))...)
+			if s.config.Online != nil {
+				s.config.Online(launched)
+			}
 			return
 		case <-deadline:
 			deadline = nil
