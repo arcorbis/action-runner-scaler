@@ -24,6 +24,7 @@ const (
 	AttributeEarlyExits          = "runner.early_exits"
 	AttributePauseDuration       = "runner.pause.duration"
 	AttributeRepairStep          = "runner.repair.step"
+	AttributeRecoveryDuration    = "host.recovery.duration"
 	AttributeHostSleepDuration   = "host.sleep.duration"
 	AttributeMachineClockSkew    = "runner.machine.clock.skew"
 	AttributeBusyCount           = "runner.busy.count"
@@ -44,7 +45,8 @@ const (
 
 // The values of runner.stop.reason.
 const (
-	StopReasonIdle = "idle"
+	StopReasonHostResumed = "host_resumed"
+	StopReasonIdle        = "idle"
 )
 
 // The values of runner.repair.step.

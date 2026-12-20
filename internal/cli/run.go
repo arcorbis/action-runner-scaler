@@ -359,6 +359,7 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 		Places:        pool,
 		IdleDelay:     cfg.RunnerIdleDelay,
 		Logger:        logger,
+		Online:        func(started time.Time) { rec.online(string(class.Name), started) },
 	})
 	if err != nil {
 		return err
@@ -369,7 +370,7 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 		return err
 	}
 	_, machineClass := b.runtime.(*podman.Machine)
-	if err := rec.add(ctx, scale, machineClass); err != nil {
+	if err := rec.add(ctx, string(class.Name), scale, machineClass); err != nil {
 		return err
 	}
 	defer rec.remove(scale)

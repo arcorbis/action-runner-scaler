@@ -22,6 +22,7 @@ type recoveryMachine interface {
 	RecoverLost(context.Context) (bool, error)
 }
 type registeredClass struct {
+	name    string
 	class   recoveryClass
 	machine bool
 	pending bool
@@ -32,10 +33,11 @@ type recovery struct {
 	machine                              recoveryMachine
 	logger                               *slog.Logger
 	machineName                          string
+	wake                                 time.Time
 	active, restartPending, clockPending bool
 }
 
-func (r *recovery) add(ctx context.Context, c recoveryClass, machine bool) error {
+func (r *recovery) add(ctx context.Context, name string, c recoveryClass, machine bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.active {
@@ -43,7 +45,7 @@ func (r *recovery) add(ctx context.Context, c recoveryClass, machine bool) error
 			return err
 		}
 	}
-	r.classes = append(r.classes, registeredClass{class: c, machine: machine, pending: r.active})
+	r.classes = append(r.classes, registeredClass{name: name, class: c, machine: machine, pending: r.active})
 	return nil
 }
 func (r *recovery) remove(c recoveryClass) {
@@ -52,8 +54,31 @@ func (r *recovery) remove(c recoveryClass) {
 	r.classes = slices.DeleteFunc(r.classes, func(current registeredClass) bool { return current.class == c })
 }
 func (r *recovery) hostResumed(ctx context.Context, now time.Time, duration time.Duration) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.wake = now
 	r.logger.Warn("host resumed", logging.Event(logging.EventHostResumed), logging.Seconds(logging.AttributeHostSleepDuration, duration))
-	return r.resume(ctx, now)
+	return r.resumeLocked(ctx, now)
+}
+
+// online reports recovery once a runner launched after the wake is online and its class is ready.
+func (r *recovery) online(name string, started time.Time) {
+	onlineAt := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.wake.IsZero() || started.Before(r.wake) {
+		return
+	}
+	for _, entry := range r.classes {
+		if entry.name == name {
+			if entry.pending {
+				return
+			}
+			r.logger.Info("host recovered", logging.Event(logging.EventHostRecovered), logging.Seconds(logging.AttributeRecoveryDuration, onlineAt.Sub(r.wake)))
+			r.wake = time.Time{}
+			return
+		}
+	}
 }
 func (r *recovery) resume(ctx context.Context, now time.Time) error {
 	r.mu.Lock()

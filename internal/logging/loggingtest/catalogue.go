@@ -79,6 +79,7 @@ var Catalogue = map[string]Want{
 	"runner.class.paused":  {Levels: []slog.Level{slog.LevelError}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString, "runner.early_exits": slog.KindInt64, "runner.pause.duration": slog.KindFloat64}},
 	"repair.step.done":     {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.repair.step": slog.KindString}},
 	"repair.step.failed":   {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.class": slog.KindString, "runner.repair.step": slog.KindString}), Optional: errorOptional},
+	"host.recovered":       {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"host.recovery.duration": slog.KindFloat64}},
 	"host.resumed":         {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"host.sleep.duration": slog.KindFloat64}},
 	"host.recovery.failed": {Levels: []slog.Level{slog.LevelError}, Attributes: withError(nil), Optional: errorOptional},
 	"machine.clock.skewed": {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.machine.clock.skew": slog.KindFloat64}},

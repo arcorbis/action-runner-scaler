@@ -57,3 +57,18 @@ func TestRecoveryStartsDesiredRunners(t *testing.T) {
 		}
 	})
 }
+
+func TestResumeLogsStopReason(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.startRunners(t, 1)
+		if err := r.scaler.StopForResume(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		record := onlyEvent(t, r.logs, "runner.stopped")
+		if got := record.Attributes["runner.stop.reason"].String(); got != "host_resumed" {
+			t.Fatalf("reason %q", got)
+		}
+		r.logs.CheckAll(t)
+	})
+}

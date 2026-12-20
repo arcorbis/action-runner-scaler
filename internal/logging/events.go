@@ -31,6 +31,7 @@ const (
 	EventRunnerClassPaused     = "runner.class.paused"
 	EventRepairStepDone        = "repair.step.done"
 	EventRepairStepFailed      = "repair.step.failed"
+	EventHostRecovered         = "host.recovered"
 	EventHostResumed           = "host.resumed"
 	EventHostRecoveryFailed    = "host.recovery.failed"
 	EventMachineClockSkewed    = "machine.clock.skewed"
