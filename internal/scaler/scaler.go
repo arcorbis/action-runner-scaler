@@ -26,7 +26,7 @@ type Jobs interface {
 type Registrations interface {
 	// JITConfig returns the encoded just-in-time configuration of the runner name, or an empty string when the service issued none.
 	JITConfig(ctx context.Context, name string) (string, error)
-	// Remove deletes the registration of the runner name. It reports false when GitHub holds no runner of that name.
+	// Remove reports whether GitHub deregistered the runner. Busy or missing runners return false.
 	Remove(ctx context.Context, name string) (bool, error)
 }
 
@@ -331,16 +331,17 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 
 // remove deletes the registration of a runner that exited before it took a job. A failure is logged and counted,
 // and does not stop the class.
-func (s *Scaler) remove(ctx context.Context, name string) {
+func (s *Scaler) remove(ctx context.Context, name string) bool {
 	removed, err := s.config.Registrations.Remove(ctx, name)
 	if err != nil {
 		s.logger.Error("runner not removed", s.runnerAttributes(logging.EventRunnerRemoveFailed, name, logging.Error(err))...)
 		s.metrics.RegistrationError(err)
-		return
+		return false
 	}
 	if removed {
 		s.logger.Info("runner removed", s.runnerAttributes(logging.EventRunnerRemoved, name)...)
 	}
+	return removed
 }
 
 // runnerAttributes returns the event, the runner ID and the class, followed by more.
@@ -374,7 +375,7 @@ func (s *Scaler) isCounted(name string) bool {
 }
 
 // Adopt counts the containers of the size class left by a previous run, each holding a place until it exits.
-// It keeps every existing runner because its job state is unknown, even when the class is full.
+// A surplus runner is stopped only after GitHub accepts its deregistration.
 // A name already counted is skipped.
 // A failure on one name does not keep the others from being adopted; the failures are returned together.
 func (s *Scaler) Adopt(ctx context.Context) error {
@@ -383,9 +384,27 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list the %s containers: %w", class, err)
 	}
-	var failures []error
+	free, err := s.config.Places.Free(class)
+	if err != nil {
+		return err
+	}
+	var candidates []string
 	for _, name := range names {
-		if s.isCounted(name) {
+		if !s.isCounted(name) && !slices.Contains(candidates, name) {
+			candidates = append(candidates, name)
+		}
+	}
+	surplus := len(candidates) - free
+	for i := len(candidates) - 1; i >= 0 && surplus > 0 && ctx.Err() == nil; i-- {
+		if s.retire(ctx, candidates[i], "surplus") {
+			s.metrics.RunnerExited(class, "surplus")
+			candidates[i] = ""
+			surplus--
+		}
+	}
+	var failures []error
+	for _, name := range candidates {
+		if name == "" {
 			continue
 		}
 		release, err := s.config.Places.Adopt(class)

@@ -24,6 +24,7 @@ const (
 	EventRunnerVMExited        = "runner.vm.exited"
 	EventRunnerVMRemoveFailed  = "runner.vm.remove.failed"
 	EventRunnerExited          = "runner.exited"
+	EventRunnerStopFailed      = "runner.stop.failed"
 	EventRunnerStopped         = "runner.stopped"
 	EventRunnerRemoved         = "runner.removed"
 	EventRunnerRemoveFailed    = "runner.remove.failed"

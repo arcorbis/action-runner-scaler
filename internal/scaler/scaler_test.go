@@ -730,6 +730,7 @@ func TestAnAdoptedRunnerTakesTheShareOfAStartedOne(t *testing.T) {
 func TestAdoptedRunnersOverTheLimitKeepTheirPlacesUntilExit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 1)
+		r.registrations.Unregistered = true
 		ctx := context.Background()
 		r.runtime.Leftovers = []string{leftoverA, leftoverB}
 		if err := r.scaler.Adopt(ctx); err != nil {
@@ -1080,6 +1081,54 @@ func TestARemovalFailureIsLoggedAndTheClassKeepsServing(t *testing.T) {
 		}
 		if got := r.scaler.Running(); got != 1 {
 			t.Fatalf("Running = %d after a failed removal, want 1", got)
+		}
+	})
+}
+
+func TestAdoptStopsSurplusOnlyAfterGitHubRemovesItsRegistration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.runtime.Leftovers = []string{leftoverA, leftoverB}
+		if err := r.scaler.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !slices.Equal(r.registrations.Removed(), []string{leftoverB}) ||
+			!slices.Equal(r.runtime.Stopped(), []string{leftoverB}) || r.scaler.Running() != 1 {
+			t.Fatalf("remove %v, stop %v, running %d", r.registrations.Removed(), r.runtime.Stopped(), r.scaler.Running())
+		}
+	})
+}
+
+type busyRegistration struct {
+	*scalertest.Registrations
+	busy string
+}
+
+func (f busyRegistration) Remove(ctx context.Context, name string) (bool, error) {
+	if name == f.busy {
+		return false, nil
+	}
+	return f.Registrations.Remove(ctx, name)
+}
+
+func TestAdoptionCanRetireAnIdleRunnerBeforeAnOccupiedOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.config.Registrations = busyRegistration{r.registrations, leftoverB}
+		scale, err := scaler.New(r.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.runtime.Leftovers = []string{leftoverA, leftoverB}
+		if err := scale.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.runtime.Stopped(); !slices.Equal(got, []string{leftoverA}) {
+			t.Errorf("stopped %v, want only the idle runner", got)
+		}
+		if got := r.runtime.Waited(); !slices.Equal(got, []string{leftoverB}) {
+			t.Errorf("adopted %v, want only the busy runner", got)
 		}
 	})
 }

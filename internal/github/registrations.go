@@ -48,8 +48,8 @@ func (r *Registrations) JITConfig(ctx context.Context, name string) (string, err
 	return config.EncodedJITConfig, nil
 }
 
-// Remove removes the runner of the name. It reports false when GitHub holds no runner of that name,
-// and refuses a runner of another scale set.
+// Remove reports whether GitHub deregistered the runner. A missing or busy runner returns false.
+// A runner from another scale set is an error.
 func (r *Registrations) Remove(ctx context.Context, name string) (bool, error) {
 	found, err := r.runners.GetRunnerByName(ctx, name)
 	if err != nil {
@@ -62,6 +62,9 @@ func (r *Registrations) Remove(ctx context.Context, name string) (bool, error) {
 		return false, fmt.Errorf("the runner belongs to scale set %d, not %d", found.RunnerScaleSetID, r.scaleSetID)
 	}
 	if err := r.runners.RemoveRunner(ctx, int64(found.ID)); err != nil {
+		if errors.Is(err, scaleset.JobStillRunningError) {
+			return false, nil
+		}
 		return false, fmt.Errorf("remove the runner: %w", err)
 	}
 	return true, nil
