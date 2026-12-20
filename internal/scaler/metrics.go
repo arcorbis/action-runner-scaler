@@ -26,8 +26,6 @@ const (
 	ExitJob = "job"
 	// ExitIdle is the exit of a runner that the scaler stopped after it waited too long for a job.
 	ExitIdle = "idle"
-	// ExitSurplus is the stop of a runner of a previous run beyond the places of its class.
-	ExitSurplus = "surplus"
 	// ExitEarly is the exit of a runner that took no job and that the scaler did not stop.
 	ExitEarly = "early"
 	// ExitShutdown is the exit of a runner that took no job once the scaler was cancelled.

@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 
 	"github.com/arcorbis/action-runner-scaler/internal/config"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
+	"github.com/arcorbis/action-runner-scaler/internal/service/launchd"
+	"github.com/arcorbis/action-runner-scaler/internal/service/systemd"
 )
 
-func killAll(ctx context.Context, args []string, deps Dependencies, stderr io.Writer) error {
-	flags := flag.NewFlagSet("kill-all", flag.ContinueOnError)
+func killAll(ctx context.Context, command string, args []string, deps Dependencies, stderr io.Writer) error {
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	path := flags.String("config", "", "path of the JSON configuration file")
 	force := flags.Bool("force", false, "confirm termination of this host's runners and their jobs")
@@ -21,21 +24,32 @@ func killAll(ctx context.Context, args []string, deps Dependencies, stderr io.Wr
 		return err
 	}
 	if flags.NArg() != 0 || *path == "" {
-		return errors.New("usage: kill-all --config <path> --force")
+		return fmt.Errorf("usage: %s --config <path> --force", command)
 	}
 	if !*force {
-		return errors.New("kill-all requires --force because it interrupts runner jobs")
+		return fmt.Errorf("%s requires --force because it interrupts runner jobs", command)
 	}
 
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
 	}
+	if command == "stop" {
+		if err := stopService(ctx, deps); err != nil {
+			return fmt.Errorf("stop the scaler service: %w", err)
+		}
+	}
 	// Include leftover Linux runners whose class was removed from the current configuration.
 	for _, class := range runner.Classes() {
 		cfg.Classes[class.Name] = 1
 	}
-	backends, err := newBackends(cfg, deps, slog.New(slog.DiscardHandler), nil)
+	logger := slog.New(slog.DiscardHandler)
+	var backends []backend
+	if command == "stop" {
+		backends, err = stoppedServiceBackends(ctx, cfg, deps, logger)
+	} else {
+		backends, err = newBackends(cfg, deps, logger, nil)
+	}
 	if err != nil {
 		return fmt.Errorf("prepare runner cleanup: %w", err)
 	}
@@ -65,4 +79,41 @@ func killAll(ctx context.Context, args []string, deps Dependencies, stderr io.Wr
 	}
 	_, err = fmt.Fprintf(deps.Stdout, "Stopped %d runners\n", removed)
 	return errors.Join(append(failures, err)...)
+}
+
+// stoppedServiceBackends can clean a running machine without starting a stopped one.
+func stoppedServiceBackends(ctx context.Context, cfg config.Config, deps Dependencies, logger *slog.Logger) ([]backend, error) {
+	runtime, err := deps.NewPodman(cfg.Podman.Path, cfg.Podman.Environment, logger, nil)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Podman.Machine != "" {
+		state, err := runtime.Output(ctx, "machine", "inspect", "--format", "{{.State}}", cfg.Podman.Machine)
+		if err != nil {
+			return nil, errors.New("inspect the Podman machine")
+		}
+		if strings.TrimSpace(state) == "stopped" {
+			cfg.Classes = nil
+		}
+	}
+	return backendsWithPodman(cfg, deps, logger, nil, podmanParts{runtime: runtime})
+}
+
+func stopService(ctx context.Context, deps Dependencies) error {
+	switch deps.GOOS {
+	case "darwin":
+		uid := deps.Getuid()
+		if uid == 0 {
+			return errors.New("run stop as the user who owns the launch agent")
+		}
+		command := launchd.StopCommand(uid)
+		if err := deps.RunCommand(ctx, command[0], command[1:]...); err != nil {
+			return err
+		}
+		return waitForLaunchdUnload(ctx, deps)
+	case "linux":
+		return deps.RunCommand(ctx, "systemctl", "--user", "stop", systemd.UnitName)
+	default:
+		return fmt.Errorf("unsupported operating system %q", deps.GOOS)
+	}
 }

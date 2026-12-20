@@ -11,8 +11,13 @@ var ErrFull = errors.New("no free place")
 
 // Pool counts the runners of each size class against the maximum of the class.
 type Pool struct {
-	// places holds one channel per class. A taken place is an element in it.
-	places map[ClassName]chan struct{}
+	places map[ClassName]*places
+}
+
+type places struct {
+	mu      sync.Mutex
+	maximum int
+	used    int
 }
 
 // NewPool returns a pool with the maximum of each class the host serves.
@@ -20,33 +25,46 @@ func NewPool(limits map[ClassName]int) (*Pool, error) {
 	if len(limits) == 0 {
 		return nil, errors.New("capacity limits are empty")
 	}
-	places := make(map[ClassName]chan struct{}, len(limits))
+	pool := &Pool{places: make(map[ClassName]*places, len(limits))}
 	for class, maximum := range limits {
 		if _, err := LookupClass(string(class)); err != nil {
-			return nil, fmt.Errorf("capacity limit of class %q: %w", class, err)
+			return nil, err
 		}
 		if maximum < 1 {
 			return nil, fmt.Errorf("capacity limit of class %q is %d, want at least 1", class, maximum)
 		}
-		places[class] = make(chan struct{}, maximum)
+		pool.places[class] = &places{maximum: maximum}
 	}
-	return &Pool{places: places}, nil
+	return pool, nil
 }
 
 // TryAcquire takes a place in the class without waiting and returns the function that gives it back.
 // A full class fails with an error wrapping ErrFull.
 func (p *Pool) TryAcquire(class ClassName) (release func(), err error) {
+	return p.acquire(class, false)
+}
+
+// Adopt counts an existing runner even when the class is already full.
+func (p *Pool) Adopt(class ClassName) (release func(), err error) {
+	return p.acquire(class, true)
+}
+
+func (p *Pool) acquire(class ClassName, existing bool) (func(), error) {
 	places, err := p.class(class)
 	if err != nil {
 		return nil, err
 	}
-	select {
-	case places <- struct{}{}:
-	default:
+	places.mu.Lock()
+	defer places.mu.Unlock()
+	if !existing && places.used >= places.maximum {
 		return nil, fmt.Errorf("acquire a place of class %q: %w", class, ErrFull)
 	}
-	var once sync.Once
-	return func() { once.Do(func() { <-places }) }, nil
+	places.used++
+	return sync.OnceFunc(func() {
+		places.mu.Lock()
+		defer places.mu.Unlock()
+		places.used--
+	}), nil
 }
 
 // Free returns the number of places of the class not taken.
@@ -55,10 +73,12 @@ func (p *Pool) Free(class ClassName) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return cap(places) - len(places), nil
+	places.mu.Lock()
+	defer places.mu.Unlock()
+	return max(0, places.maximum-places.used), nil
 }
 
-func (p *Pool) class(class ClassName) (chan struct{}, error) {
+func (p *Pool) class(class ClassName) (*places, error) {
 	places, ok := p.places[class]
 	if !ok {
 		return nil, fmt.Errorf("size class %q is not served by this host", class)

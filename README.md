@@ -71,7 +71,9 @@ A failed check installs nothing. The command writes the new binary next to the o
 
 A host without network access to the GitHub API installs the release binary over the old one by hand and runs the restart command above.
 
-Stop the scaler service before running `action-runner-scaler kill-all --config /absolute/path/config.json --force`. This interrupts jobs on the host’s managed Podman containers and configured Tart clones. The command leaves base images and unrelated workloads in place. Restart the service to accept jobs again.
+Stop the scaler service before running `action-runner-scaler stop --config /absolute/path/config.json --force` stops the service and removes its runners.
+
+`action-runner-scaler kill-all --config /absolute/path/config.json --force`. This interrupts jobs on the host’s managed Podman containers and configured Tart clones. The command leaves base images and unrelated workloads in place. Restart the service to accept jobs again.
 
 A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `runner.class.paused` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs each step as `repair.step.done` or `repair.step.failed` without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
 
@@ -186,7 +188,7 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session, `runner.exit.cause` on WARN |
 | `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
 | `runner.exited` | INFO | `runner.id`, `runner.class`, `runner.duration`, `runner.busy` |
-| `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `surplus`), `runner.idle.duration` (idle only) |
+| `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`), `runner.idle.duration` (idle only) |
 | `runner.removed` | INFO | `runner.id`, `runner.class`; written when GitHub removed the registration of a runner that exited before it took a job |
 | `runner.remove.failed` | ERROR | `runner.id`, `runner.class`, `error.type`, `exception.*` |
 | `runner.class.paused` | ERROR | `runner.id`, `runner.class`, `runner.early_exits`, `runner.pause.duration` |
@@ -225,7 +227,7 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 | `runner_scaler_class_paused` | gauge, 1 while the class is paused after early exits, 0 otherwise | `runner_class` |
 | `runner_scaler_job_queue_duration_seconds` | histogram, buckets 1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600 | `runner_class`, `vcs_repository_name` |
 | `runner_scaler_job_duration_seconds` | histogram, buckets 10, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200 | `runner_class`, `vcs_repository_name`, `cicd_pipeline_task_run_result` |
-| `runner_scaler_runner_exits_total` | counter | `runner_class`, `reason` (`job`, `idle`, `surplus`, `early`, `shutdown`) |
+| `runner_scaler_runner_exits_total` | counter | `runner_class`, `reason` (`job`, `idle`, `early`, `shutdown`) |
 | `runner_scaler_runner_nonzero_exits_total` | counter, a container or VM that exited with a code other than 0 | `runner_class` |
 | `runner_scaler_container_memory_bytes` | histogram, one observation of each available statistic per sampled container | `runner_class`, `statistic` (`minimum`, `mean`, `peak`) |
 | `runner_scaler_container_cpu_cores` | histogram, one observation of each statistic per container with two or more samples | `runner_class`, `statistic` (`minimum`, `mean`, `maximum`) |
@@ -234,7 +236,7 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 | `cicd_system_errors_total` | counter | `cicd_system_component` (`listener`, `registration`, `podman`, `tart`), `error_type` (the `error.type` of the log line) |
 | `runner_scaler_build_info` | gauge, always 1 | `version` |
 
-A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` or `surplus` when the scaler stopped it for that reason, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
+A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` when the scaler stopped an idle runner, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
 
 In a container, `metrics.listen` is `0.0.0.0:<port>`, and the port is published on `127.0.0.1` of the host only.
 
