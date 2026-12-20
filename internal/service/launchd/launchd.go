@@ -81,6 +81,8 @@ func Plist(binaryPath, configPath, logDir string) string {
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <key>AbandonProcessGroup</key>
+  <true/>
   <key>ThrottleInterval</key>
   <integer>30</integer>
   <key>StandardOutPath</key>
