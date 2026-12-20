@@ -23,7 +23,7 @@ func BuildInvocation(request runner.Request) (Invocation, error) {
 	}
 	class := request.Class
 	arguments := []string{
-		"run", "--rm",
+		"run", "--rm", "--sig-proxy=false",
 		"--name", request.Name,
 		"--user", runnerUser,
 		"--cap-drop", droppedCapability,

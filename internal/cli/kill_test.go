@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/arcorbis/action-runner-scaler/internal/cli"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
+	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/runner/runnertest"
 	"github.com/arcorbis/action-runner-scaler/internal/tart"
@@ -67,5 +70,80 @@ func TestKillAllStopsOnlyRunnersOfTheConfiguredHost(t *testing.T) {
 	}
 	if got := out.String(); got != "Stopped 2 runners\n" {
 		t.Fatalf("output = %q, want the number of successful removals", got)
+	}
+}
+
+func TestStopWaitsForLaunchdBeforeRemovingRunners(t *testing.T) {
+	for _, stopped := range []bool{true, false} {
+		t.Run(fmt.Sprint(stopped), func(t *testing.T) {
+			name := hostLabel + "-small-abc01234"
+			pod := newFakePodman(map[runner.ClassName][]string{"small": {name}})
+			var calls []string
+			var sleeps int
+			deps := cli.Dependencies{
+				GOOS:   "darwin",
+				Getuid: func() int { return 501 },
+				RunCommand: func(_ context.Context, name string, args ...string) error {
+					call := strings.Join(append([]string{name}, args...), " ")
+					calls = append(calls, call)
+					if !stopped {
+						return errors.New("bootout failed")
+					}
+					if sleeps == 1 {
+						return errors.New("unloaded")
+					}
+					return nil
+				},
+				Sleep: func(context.Context, time.Duration) error { sleeps++; return nil },
+				NewPodman: func(string, []string, *slog.Logger, podman.Recorder) (cli.Podman, error) {
+					if !stopped || sleeps != 1 {
+						t.Fatal("Podman accessed before service unloaded")
+					}
+					return pod, nil
+				},
+				Stdout: io.Discard,
+			}
+			path := writeConfig(t, "/unused/app-key", map[string]int{"small": 1}, "")
+			err := cli.Run(t.Context(), []string{"stop", "--config", path, "--force"}, deps, io.Discard)
+			if !stopped {
+				if err == nil || !strings.Contains(err.Error(), "bootout failed") || len(calls) != 1 {
+					t.Fatalf("failed stop: error = %v, calls = %v", err, calls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := " gui/501/io.github.arcorbis.action-runner-scaler"
+			if want := []string{"launchctl bootout" + target, "launchctl print" + target, "launchctl print" + target}; !slices.Equal(calls, want) {
+				t.Errorf("service calls = %v, want %v", calls, want)
+			}
+			if got := pod.Stopped(); !slices.Equal(got, []string{name}) {
+				t.Errorf("stopped runners = %v, want %s", got, name)
+			}
+		})
+	}
+}
+
+func TestStopLeavesAStoppedPodmanMachineStopped(t *testing.T) {
+	h := newHarness()
+	h.deps.GOOS = "linux"
+	h.podman.Commands.State = podmantest.Stopped
+	h.deps.RunCommand = func(_ context.Context, name string, args ...string) error {
+		if name != "systemctl" || !slices.Equal(args, []string{"--user", "stop", "action-runner-scaler.service"}) {
+			t.Fatalf("unexpected command: %s %v", name, args)
+		}
+		return nil
+	}
+	h.existing["small"] = []string{hostLabel + "-small-abc01234"}
+	path := writeConfig(t, "/unused/app-key", map[string]int{"small": 1}, "test-machine")
+	if err := cli.Run(t.Context(), []string{"stop", "--config", path, "--force"}, h.deps, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.podman.Commands.Calls(); !slices.Equal(got, []string{"machine inspect --format {{.State}} test-machine"}) {
+		t.Errorf("Podman calls = %v, want only machine inspect", got)
+	}
+	if got := h.podman.Stopped(); len(got) != 0 {
+		t.Errorf("removed runners from a stopped machine: %v", got)
 	}
 }

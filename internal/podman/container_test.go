@@ -161,6 +161,9 @@ func TestBuildHardensTheContainer(t *testing.T) {
 	if got := valueAfter(arguments, "--log-opt"); got != "max-size=10m" {
 		t.Errorf("--log-opt = %q, want max-size=10m", got)
 	}
+	if !slices.Contains(arguments, "--sig-proxy=false") {
+		t.Error("Podman client signals must not reach runner jobs")
+	}
 	if !slices.Contains(arguments, "--rm") {
 		t.Error("the container outlives its job")
 	}

@@ -1152,7 +1152,7 @@ func TestArguments(t *testing.T) {
 		want string
 	}{
 		{"none", nil, "command"},
-		{"unknown", []string{"stop"}, `"stop"`},
+		{"unknown", []string{"unknown"}, `"unknown"`},
 		{"run without config", []string{"run"}, "--config"},
 		{"run with a stray argument", []string{"run", "--config", "/x", "extra"}, "extra"},
 		{"run with an unknown flag", []string{"run", "--other"}, "other"},

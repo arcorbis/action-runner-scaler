@@ -38,12 +38,17 @@ func LoadCommand(uid int, home string) string {
 	return fmt.Sprintf("launchctl bootstrap gui/%d %s", uid, shellPath(Path(home)))
 }
 
+// StopCommand returns the command that unloads the user agent.
+func StopCommand(uid int) []string {
+	return []string{"launchctl", "bootout", fmt.Sprintf("gui/%d/%s", uid, Label)}
+}
+
 // RestartCommands returns the commands that unload and load the agent again, in the order to run them.
 // launchd keeps the code requirement of the binary it loaded and refuses a replaced binary on kickstart.
 func RestartCommands(uid int, home string) [][]string {
 	domain := fmt.Sprintf("gui/%d", uid)
 	return [][]string{
-		{"launchctl", "bootout", domain + "/" + Label},
+		StopCommand(uid),
 		{"launchctl", "bootstrap", domain, Path(home)},
 	}
 }

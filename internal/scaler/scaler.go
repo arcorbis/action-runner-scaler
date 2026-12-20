@@ -74,8 +74,8 @@ type Config struct {
 }
 
 // Scaler starts a runner container of one size class for each job assigned to its scale set.
-// It stops a container only to drop the surplus of a previous run in Adopt, or a runner that waited
-// longer than IdleDelay for a job while more run than are wanted: a runner exits after its one job.
+// It stops a runner that waited longer than IdleDelay for a job while more run than are wanted.
+// A busy runner exits on its own after its one job.
 type Scaler struct {
 	config  Config
 	logger  *slog.Logger
@@ -369,7 +369,8 @@ func (s *Scaler) isCounted(name string) bool {
 }
 
 // Adopt counts the containers of the size class left by a previous run, each holding a place until it exits.
-// A container beyond the free places is stopped. A name already counted is skipped.
+// It keeps every existing runner because its job state is unknown, even when the class is full.
+// A name already counted is skipped.
 // A failure on one name does not keep the others from being adopted; the failures are returned together.
 func (s *Scaler) Adopt(ctx context.Context) error {
 	class := s.config.Class.Name
@@ -382,17 +383,7 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 		if s.isCounted(name) {
 			continue
 		}
-		release, err := s.config.Places.TryAcquire(class)
-		if errors.Is(err, runner.ErrFull) {
-			if err := s.config.Runtime.Stop(ctx, name); err != nil {
-				failures = append(failures, fmt.Errorf("stop surplus container %s: %w", name, err))
-				continue
-			}
-			s.logger.Info("runner stopped", s.runnerAttributes(logging.EventRunnerStopped, name,
-				slog.String(logging.AttributeStopReason, logging.StopReasonSurplus))...)
-			s.metrics.RunnerExited(class, ExitSurplus)
-			continue
-		}
+		release, err := s.config.Places.Adopt(class)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("adopt container %s: %w", name, err))
 			continue

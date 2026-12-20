@@ -194,6 +194,10 @@ func newBackends(cfg config.Config, deps Dependencies, logger *slog.Logger, regi
 	if err != nil {
 		return nil, err
 	}
+	return backendsWithPodman(cfg, deps, logger, registry, containers)
+}
+
+func backendsWithPodman(cfg config.Config, deps Dependencies, logger *slog.Logger, registry *metrics.Registry, containers podmanParts) ([]backend, error) {
 	var backends []backend
 	for _, class := range runner.Classes() {
 		if maximum, ok := cfg.Classes[class.Name]; ok {

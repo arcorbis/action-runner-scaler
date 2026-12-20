@@ -100,19 +100,8 @@ func restartLaunchd(ctx context.Context, deps Dependencies, bootout, bootstrap [
 		return fmt.Errorf("the binary is installed but the service did not restart; run %q: %w",
 			strings.Join(bootout, " ")+" && "+bootstrapLine, err)
 	}
-	wait := launchd.WaitCommand(deps.Getuid())
-	for waited := time.Duration(0); ; waited += launchd.PollInterval {
-		// A failed print means launchd no longer holds the agent.
-		if err := deps.RunCommand(ctx, wait[0], wait[1:]...); err != nil {
-			break
-		}
-		if waited >= launchd.UnloadWait {
-			return fmt.Errorf("the binary is installed but the service did not restart: the agent did not unload within %s; run %q",
-				launchd.UnloadWait, bootstrapLine)
-		}
-		if err := deps.Sleep(ctx, launchd.PollInterval); err != nil {
-			return fmt.Errorf("wait for the agent to unload: %w", err)
-		}
+	if err := waitForLaunchdUnload(ctx, deps); err != nil {
+		return fmt.Errorf("the binary is installed but the service did not restart: %w; run %q", err, bootstrapLine)
 	}
 	for try := 1; ; try++ {
 		err := deps.RunCommand(ctx, bootstrap[0], bootstrap[1:]...)
@@ -124,6 +113,21 @@ func restartLaunchd(ctx context.Context, deps Dependencies, bootout, bootstrap [
 		}
 		if err := deps.Sleep(ctx, launchd.BootstrapRetryDelay); err != nil {
 			return fmt.Errorf("retry the bootstrap: %w", err)
+		}
+	}
+}
+
+func waitForLaunchdUnload(ctx context.Context, deps Dependencies) error {
+	wait := launchd.WaitCommand(deps.Getuid())
+	for waited := time.Duration(0); ; waited += launchd.PollInterval {
+		if err := deps.RunCommand(ctx, wait[0], wait[1:]...); err != nil {
+			return ctx.Err()
+		}
+		if waited >= launchd.UnloadWait {
+			return fmt.Errorf("the agent did not unload within %s", launchd.UnloadWait)
+		}
+		if err := deps.Sleep(ctx, launchd.PollInterval); err != nil {
+			return fmt.Errorf("wait for the agent to unload: %w", err)
 		}
 	}
 }

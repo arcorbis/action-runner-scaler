@@ -39,8 +39,7 @@ const (
 
 // The values of runner.stop.reason.
 const (
-	StopReasonIdle    = "idle"
-	StopReasonSurplus = "surplus"
+	StopReasonIdle = "idle"
 )
 
 // The values of runner.repair.step.
