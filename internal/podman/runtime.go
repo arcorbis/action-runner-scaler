@@ -171,6 +171,9 @@ func (r *Runtime) output(ctx context.Context, arguments ...string) (string, erro
 	if runtime.GOOS == "darwin" && len(arguments) >= 2 && arguments[0] == "machine" && arguments[1] == "start" {
 		// The VM and its network helper must outlive the scaler's launchd process group.
 		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		// Podman handles SIGTERM by cleaning up the networking it started.
+		command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
+		command.WaitDelay = 5 * time.Second
 	}
 	command.Env = r.childEnvironment(nil)
 	command.Stdout = &stdout

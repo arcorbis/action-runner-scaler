@@ -2,6 +2,7 @@ package podman_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -737,5 +738,45 @@ func TestMachineStartUsesItsOwnProcessGroupOnDarwin(t *testing.T) {
 	pid, err := strconv.Atoi(pidAndGroup[0])
 	if err != nil || pid <= 1 || pidAndGroup[0] != pidAndGroup[1] {
 		t.Errorf("machine start PID and PGID = %q, want the same valid PID", output)
+	}
+}
+
+func TestMachineStartCancellationLetsPodmanCleanUp(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("applies to the macOS machine process")
+	}
+	dir := t.TempDir()
+	program := filepath.Join(dir, "podman")
+	script := "#!/bin/sh\ntrap 'touch \"$STATE/cleaned\"; exit 0' TERM\ntouch \"$STATE/ready\"\nwhile :; do /bin/sleep 0.05; done\n"
+	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := podman.New(program, []string{"STATE=" + dir, "PATH=/usr/bin:/bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Output(ctx, "machine", "start", testMachine)
+		done <- err
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("fake machine start did not set up its cleanup handler")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("start error = %v, want cancellation", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cleaned")); err != nil {
+		t.Fatalf("Podman cleanup did not run: %v", err)
 	}
 }
