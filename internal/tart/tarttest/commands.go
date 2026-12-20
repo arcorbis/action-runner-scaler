@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
+	"github.com/arcorbis/action-runner-scaler/internal/tart"
 )
 
 // Start is one process started by the fake, with its standard input.
@@ -90,6 +94,20 @@ func (f *Commands) Start(path string, arguments []string, input string, output i
 	f.starts = append(f.starts, Start{Call: call, Input: input})
 	f.ends = append(f.ends, end)
 	return end, nil
+}
+
+// Supervise runs the session in the test process over fake Tart and SSH commands.
+func (f *Commands) Supervise(runtime *tart.Runtime, address netip.Addr, request runner.Request) (<-chan struct{}, error) {
+	status, err := runtime.StartRunnerSession(address, request)
+	if err != nil {
+		return nil, err
+	}
+	exited := make(chan struct{})
+	go func() {
+		<-status
+		close(exited)
+	}()
+	return exited, nil
 }
 
 // End ends the nth started process with the exit code.

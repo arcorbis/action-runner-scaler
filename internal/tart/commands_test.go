@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,6 +31,17 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case tart.SupervisorCommand:
+			if syscall.Getpgrp() != os.Getpid() {
+				os.Exit(89)
+			}
+			os.Exit(tart.Supervise(os.Stdin, os.NewFile(3, "ready"), slog.New(slog.NewJSONHandler(os.Stderr, nil))))
+		case "fake-tart-starter":
+			os.Exit(startFakeRunner())
+		}
+	}
 	if os.Getenv(childSwitch) != "" {
 		os.Exit(child())
 	}
@@ -130,5 +144,104 @@ func TestStartOfAMissingProgramFails(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent")
 	if _, err := (tart.System{}).Start(missing, nil, "", nil); err == nil {
 		t.Fatal("Start of a missing program = nil error")
+	}
+}
+
+func startFakeRunner() int {
+	home := os.Getenv("HOME")
+	config := validConfig(tart.System{Environment: []string{"HOME=" + home}})
+	config.TartPath = filepath.Join(home, "tart")
+	config.SSHPath = filepath.Join(home, "ssh")
+	runtime, err := tart.New(config)
+	if err != nil {
+		return 1
+	}
+	request := request()
+	online := make(chan struct{})
+	request.Online = func() { close(online) }
+	if _, err := runtime.Run(context.Background(), request); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	select {
+	case <-online:
+		return 0
+	case <-time.After(childLimit):
+		return 3
+	}
+}
+
+func TestTartSupervisorCompletesAfterStarterExits(t *testing.T) {
+	home := t.TempDir()
+	scripts := map[string]string{
+		"tart": `#!/bin/sh
+case "$1" in
+clone) : > "$HOME/clone" ;;
+ip) echo '192.0.2.1' ;;
+list)
+  if [ -e "$HOME/clone" ]; then
+    echo '[{"Name":"invented-host-macos-0a1b2c3d","Source":"local"}]'
+  else
+    echo '[]'
+  fi ;;
+delete) /bin/rm "$HOME/clone"; : > "$HOME/done" ;;
+esac
+`,
+		"ssh": `#!/bin/sh
+IFS= read -r jit || exit 4
+[ "$jit" = 'canary-jit-configuration' ] || exit 5
+echo '2026-12-20 01:30:00Z: Listening for Jobs'
+while [ ! -e "$HOME/release" ]; do /bin/sleep 0.02; done
+echo 'connection refused canary-jit-configuration' >&2
+exit 7
+`,
+	}
+	for path, script := range scripts {
+		if err := os.WriteFile(filepath.Join(home, path), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release := filepath.Join(home, "release")
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
+	ctx, cancel := context.WithTimeout(t.Context(), childLimit)
+	defer cancel()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(home, "structured.log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
+	starter := exec.CommandContext(ctx, binary, "fake-tart-starter")
+	starter.Env = []string{"HOME=" + home}
+	starter.Stderr = logFile
+	if err := starter.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "clone")); err != nil {
+		t.Fatal("the VM must still exist after the starter exits")
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(home, "done")); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("the departed starter's supervisor did not remove the clone")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	lines, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(lines), "connection_refused") || strings.Contains(string(lines), jitConfig) {
+		t.Fatal("expected classified diagnostics without the JIT configuration")
 	}
 }

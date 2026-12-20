@@ -39,6 +39,16 @@ func NewName(host string, class ClassName, source io.Reader) (string, error) {
 	return name, nil
 }
 
+// IsName reports whether name has the generated form for this host and class.
+func IsName(host string, class ClassName, name string) bool {
+	suffix, matched := strings.CutPrefix(name, host+"-"+string(class)+"-")
+	if !matched || len(suffix) != hex.EncodedLen(suffixBytes) || suffix != strings.ToLower(suffix) {
+		return false
+	}
+	_, err := hex.DecodeString(suffix)
+	return err == nil
+}
+
 // ID returns the random suffix of a runner name, which names the runner in a log line without its host.
 // A name without a dash is its own ID.
 func ID(name string) string {

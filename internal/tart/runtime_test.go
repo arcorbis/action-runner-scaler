@@ -307,7 +307,7 @@ func TestStopReportsAFailedList(t *testing.T) {
 
 func TestListReturnsTheVMsOfTheScalerForTheClass(t *testing.T) {
 	r := newRig(t)
-	for _, vm := range []string{name, "other-host-macos-0a1b2c3d", "invented-host-small-0a1b2c3d", "invented-host-macosx-0a1b2c3d", "invented-host-macos-ffffffff"} {
+	for _, vm := range []string{name, "other-host-macos-0a1b2c3d", "invented-host-small-0a1b2c3d", "invented-host-macosx-0a1b2c3d", "invented-host-macos-ffffffff", "invented-host-macos-not-generated"} {
 		r.commands.AddVM(vm)
 	}
 	got, err := r.runtime.List(context.Background(), "macos")
@@ -465,7 +465,7 @@ func TestAPanicAfterTheSessionIsLoggedAndEndsTheProcess(t *testing.T) {
 	if exit.Code != 2 || len(records) != 2 || records[1].Event != logging.EventScalerPanicked {
 		t.Fatalf("exit %d with %d lines, want 2 and a last scaler.panicked line: %s", exit.Code, len(records), exit.Stderr)
 	}
-	if trace := records[1].Attributes["exception.stacktrace"].String(); !strings.Contains(trace, "tart_test.panickingCommands.Output(") || !strings.Contains(trace, "(*Runtime).Run.func1()") {
+	if trace := records[1].Attributes["exception.stacktrace"].String(); !strings.Contains(trace, "tart_test.panickingCommands.Output(") || !strings.Contains(trace, "(*Runtime).StartRunnerSession.func1()") {
 		t.Errorf("the stack does not name the fake and the session goroutine:\n%s", trace)
 	}
 }

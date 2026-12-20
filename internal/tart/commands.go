@@ -5,13 +5,20 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/netip"
 	"os/exec"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
+
+	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
 // Commands runs the tart and ssh processes of the runtime.
 type Commands interface {
+	// Supervise starts a runner session in its booted VM and tracks it through cleanup.
+	Supervise(runtime *Runtime, address netip.Addr, request runner.Request) (<-chan struct{}, error)
 	// Output runs the program to its end and returns its standard output.
 	Output(ctx context.Context, path string, arguments ...string) (string, error)
 	// Start starts the program, writes input to its standard input and closes it. It returns once the process started.
@@ -43,6 +50,9 @@ func (s System) Output(ctx context.Context, path string, arguments ...string) (s
 // Start starts the program with input on its standard input. Both output streams use output.
 func (s System) Start(path string, arguments []string, input string, output io.Writer) (<-chan int, error) {
 	command := exec.Command(path, arguments...)
+	if runtime.GOOS == "darwin" && len(arguments) != 0 && arguments[0] == "run" {
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	command.Env = s.Environment
 	command.Stdin = strings.NewReader(input)
 	command.Stdout, command.Stderr = output, output

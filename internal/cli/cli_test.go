@@ -1100,10 +1100,13 @@ func TestAPanicInTheRunWritesScalerPanickedAndExitsWithTwo(t *testing.T) {
 	checkPanicked(t, loggingtest.RunChild(t), "cli_test.TestAPanicInTheRunWritesScalerPanickedAndExitsWithTwo.func1()")
 }
 
-// fakeTartScript lists one VM of the macos class whose suffix is the last element of HOME, then the value of
-// CANARY_VARIABLE or none. It uses shell built-ins only, so that it runs without PATH.
+// fakeTartScript lists a managed VM only with the expected environment.
 const fakeTartScript = `#!/bin/sh
-printf '[{"Name":"canary-host-macos-%s-%s"}]' "${HOME##*/}" "${CANARY_VARIABLE:-none}"
+if [ "${HOME##*/}" = canaryhome ] && [ -z "${CANARY_VARIABLE-}" ]; then
+  printf '[{"Name":"canary-host-macos-1234abcd","Source":"local"}]'
+else
+  printf '[]'
+fi
 `
 
 func TestTheDefaultTartRunsItsProgramsWithTheHomeDirectoryAlone(t *testing.T) {
@@ -1130,7 +1133,7 @@ func TestTheDefaultTartRunsItsProgramsWithTheHomeDirectoryAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if want := []string{"canary-host-macos-canaryhome-none"}; !slices.Equal(names, want) {
+	if want := []string{"canary-host-macos-1234abcd"}; !slices.Equal(names, want) {
 		t.Errorf("List = %q, want %q: tart runs with HOME and nothing else", names, want)
 	}
 }
