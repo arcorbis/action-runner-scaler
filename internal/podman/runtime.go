@@ -67,7 +67,8 @@ func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{
 	command := exec.Command(r.path, invocation.Arguments...)
 	command.Env = r.childEnvironment(invocation.Environment)
 	var output logging.ExitOutput
-	command.Stdout, command.Stderr = &output, &output
+	stream := runner.ObserveOnline(&output, request.Online)
+	command.Stdout, command.Stderr = stream, stream
 	command.WaitDelay = 3 * time.Second
 	if err := command.Start(); err != nil {
 		return nil, fmt.Errorf("start podman for runner %s: %w", name, err)

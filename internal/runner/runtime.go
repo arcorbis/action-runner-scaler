@@ -16,6 +16,8 @@ type Request struct {
 	Class     Class
 	Image     string
 	JITConfig string
+	// Online is called once when the runner establishes a session with GitHub. Nil ignores readiness.
+	Online func()
 }
 
 // Format prints the request without its JIT configuration, whatever the verb.

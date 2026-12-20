@@ -60,6 +60,8 @@ var Catalogue = map[string]Want{
 		Optional:   map[string]slog.Kind{"runner.id": slog.KindString, "job.duration": slog.KindFloat64},
 	},
 	"session.close.failed":    {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.class": slog.KindString}), Optional: errorOptional},
+	"runner.online":           {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString, "runner.online.duration": slog.KindFloat64}},
+	"runner.offline":          {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString, "runner.offline.duration": slog.KindFloat64}},
 	"runner.started":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
 	"runner.adopted":          {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
 	"runner.container.exited": {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "process.exit.code": slog.KindInt64}, Optional: map[string]slog.Kind{"runner.exit.cause": slog.KindString}},

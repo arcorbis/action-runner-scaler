@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/netip"
 	"path/filepath"
@@ -83,7 +84,7 @@ func (r *Runtime) Run(ctx context.Context, request runner.Request) (<-chan struc
 	}
 	name := request.Name
 	var output logging.ExitOutput
-	session, err := r.boot(ctx, name, request.JITConfig, &output)
+	session, err := r.boot(ctx, name, request.JITConfig, runner.ObserveOnline(&output, request.Online))
 	if err != nil {
 		if removeErr := r.Stop(context.WithoutCancel(ctx), name); removeErr != nil {
 			return nil, errors.Join(err, removeErr)
@@ -117,7 +118,7 @@ func (r *Runtime) Run(ctx context.Context, request runner.Request) (<-chan struc
 }
 
 // boot clones and starts the VM, then starts the SSH session of the runner and returns its exit code channel.
-func (r *Runtime) boot(ctx context.Context, name, jitConfig string, outputTail *logging.ExitOutput) (<-chan int, error) {
+func (r *Runtime) boot(ctx context.Context, name, jitConfig string, outputTail io.Writer) (<-chan int, error) {
 	if _, err := r.config.Commands.Output(ctx, r.config.TartPath, "clone", r.config.Image, name); err != nil {
 		return nil, fmt.Errorf("clone the runner image into vm %s: %w", name, err)
 	}
