@@ -77,15 +77,17 @@ type Config struct {
 // It stops a runner that waited longer than IdleDelay for a job while more run than are wanted.
 // A busy runner exits on its own after its one job.
 type Scaler struct {
-	config  Config
-	logger  *slog.Logger
-	metrics Metrics
-	running atomic.Int64
+	scaleMu    sync.Mutex
+	recovering bool
+	config     Config
+	logger     *slog.Logger
+	metrics    Metrics
+	running    atomic.Int64
 	// counted holds the runners counted in running, by name.
 	countedMu sync.Mutex
 	counted   map[string]*tracked
 	breaker   breaker
-	// desired is the last TotalAssignedJobs seen. Scale is never called concurrently, so it needs no lock.
+	// desired is the last TotalAssignedJobs seen. scaleMu guards it.
 	desired int
 }
 
@@ -142,6 +144,8 @@ func (s *Scaler) Running() int {
 // and starts runners until Running reaches the number of jobs assigned.
 // A full size class ends the starting without an error: a later message starts the rest.
 func (s *Scaler) Scale(ctx context.Context, message Message) error {
+	s.scaleMu.Lock()
+	defer s.scaleMu.Unlock()
 	s.metrics.Polled(s.config.Class.Name)
 	s.reportJobs(message)
 	if err := s.acquire(ctx, message.Available); err != nil {
@@ -151,6 +155,14 @@ func (s *Scaler) Scale(ctx context.Context, message Message) error {
 		s.desired = *message.Assigned
 	}
 	s.markBusy(message.JobsStarted)
+	if s.recovering {
+		return nil
+	}
+	return s.reconcile(ctx)
+}
+
+// reconcile starts and stops runners for the last desired count. The caller holds scaleMu.
+func (s *Scaler) reconcile(ctx context.Context) error {
 	if err := s.stopIdle(ctx); err != nil {
 		return err
 	}

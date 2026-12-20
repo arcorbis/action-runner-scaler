@@ -195,12 +195,19 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.class.paused` | ERROR | `runner.id`, `runner.class`, `runner.early_exits`, `runner.pause.duration` |
 | `repair.step.done` | INFO | `runner.class`, `runner.repair.step` (`system_check`, `pull`) |
 | `repair.step.failed` | ERROR | `runner.class`, `runner.repair.step`, `error.type`, `exception.*` |
+| `host.resumed` | WARN | `host.sleep.duration` |
+| `host.recovery.failed` | ERROR | error attributes |
+| `machine.clock.skewed` | WARN | `runner.machine.clock.skew` |
+| `machine.restarted` | INFO | none |
+| `machine.lost` | WARN | `runner.machine.name`, `runner.busy.count` |
 | `machine.started` | INFO | `runner.machine.name` |
 | `machine.kept` | INFO | `runner.machine.name` |
 | `machine.stopped` | INFO | `runner.machine.name` |
 | `machine.list.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
 | `machine.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
 | `key.file.read.failed` | WARN | `error.type`, `exception.*`; written once per streak of failed reads of `key_file`, when the scaler signs with the last good key |
+
+A skewed machine is restarted after its runners exit. Other containers keep the machine running. Podman recovery retries every 30 seconds while other containers are running.
 
 ## Observability
 

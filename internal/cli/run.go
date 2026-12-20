@@ -147,8 +147,35 @@ func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, log
 				slog.String(logging.AttributeReplacedLabels, strings.Join(set.ReplacedLabels, ",")))
 		}
 	}
+
+	rec := &recovery{logger: logger, machineName: cfg.Podman.Machine}
+	for _, b := range backends {
+		if m, ok := b.runtime.(*podman.Machine); ok {
+			rec.machine = m
+			break
+		}
+	}
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	done := make(chan struct{})
+	origin := time.Now()
+	go func() {
+		defer close(done)
+		defer logging.Recover(logger)
+		watchWake(watchCtx, func() (time.Time, time.Duration) { now := time.Now(); return now.Round(0), now.Sub(origin) },
+			func(d time.Duration) {
+				if err := rec.hostResumed(watchCtx, time.Now(), d); err != nil {
+					logger.Error("wake recovery failed", logging.Event(logging.EventHostRecoveryFailed), logging.Error(err))
+				}
+			},
+			func() {
+				if err := rec.check(watchCtx); err != nil {
+					logger.Error("wake recovery failed", logging.Event(logging.EventHostRecoveryFailed), logging.Error(err))
+				}
+			})
+	}()
+	defer func() { stopWatch(); <-done }()
 	return serve(ctx, logger, backends, func(ctx context.Context, b backend) error {
-		return serveClass(ctx, b, sets[b.class.Name], cfg, deps, client, pool, logger, registry)
+		return serveClass(ctx, b, sets[b.class.Name], cfg, deps, client, pool, logger, registry, rec)
 	})
 }
 
@@ -284,7 +311,7 @@ func serve(ctx context.Context, logger *slog.Logger, backends []backend, serveOn
 
 // serveClass runs the listener of one class. Its session closes after the listener returned, with a context that outlives the cancel.
 // registry is nil without a metrics object.
-func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, logger *slog.Logger, registry *metrics.Registry) error {
+func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, logger *slog.Logger, registry *metrics.Registry, rec *recovery) error {
 	class := b.class
 	scaleSetID := set.ID
 	session, err := client.MessageSessionClient(ctx, scaleSetID, cfg.Host)
@@ -341,6 +368,11 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 	if err := scale.Adopt(ctx); err != nil {
 		return err
 	}
+	_, machineClass := b.runtime.(*podman.Machine)
+	if err := rec.add(ctx, scale, machineClass); err != nil {
+		return err
+	}
+	defer rec.remove(scale)
 	logger.Info("serving the scale set", logging.Event(logging.EventScaleSetServing),
 		slog.String(logging.AttributeClass, string(class.Name)),
 		slog.Int(logging.AttributeScaleSetID, scaleSetID),
