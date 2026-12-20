@@ -178,6 +178,7 @@ func TestAnIdleStoppedRunnerExitsAsIdle(t *testing.T) {
 func TestAdoptingOverTheLimitOnlyCountsActualExits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, registry := metricsRig(t, 1)
+		r.registrations.Unregistered = true
 		r.runtime.Leftovers = []string{leftoverA, leftoverB, leftoverC}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)

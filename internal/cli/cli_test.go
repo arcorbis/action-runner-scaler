@@ -1172,3 +1172,65 @@ func TestArguments(t *testing.T) {
 		})
 	}
 }
+
+type handoverClient struct {
+	*fakeClient
+	testing *testing.T
+}
+
+func (c handoverClient) RemoveRunner(ctx context.Context, id int64) error {
+	if c.closes.Load() != 1 || ctx.Err() != nil {
+		c.testing.Error("deregistration must follow session close and use a live context")
+	}
+	return c.fakeClient.RemoveRunner(ctx, id)
+}
+
+func TestHandoverStopsOnlyAfterSessionCloseAndDeregistration(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		closeErr, removeErr  error
+		wantRemove, wantStop bool
+	}{
+		{name: "idle", wantRemove: true, wantStop: true},
+		{name: "job assigned since last poll", removeErr: scaleset.JobStillRunningError, wantRemove: true},
+		{name: "session close failed", closeErr: errors.New("close failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness()
+				t.Cleanup(h.podman.ExitAll)
+				h.client.closeError = tc.closeErr
+				h.client.RemoveErr = tc.removeErr
+				h.deps.NewClientWithJWTProvider = func(scaleset.ClientWithJWTProviderConfig, scaleset.JWTProvider) (github.Client, error) {
+					return handoverClient{h.client, t}, nil
+				}
+				h.behaviour[11] = func(ctx context.Context, scaler listener.Scaler) error {
+					msg := &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1}}
+					if err := scaler.Scale(ctx, msg); err != nil {
+						return err
+					}
+					name := h.podman.Requests()[0].Name
+					h.client.Found = &scaleset.RunnerReference{ID: 41, Name: name, RunnerScaleSetID: 11}
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{}) }()
+				synctest.Wait()
+				cancel()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if got := h.client.Removed(); (len(got) == 1) != tc.wantRemove {
+					t.Errorf("deregistration calls = %v, want call %t", got, tc.wantRemove)
+				}
+				if got := h.podman.Stopped(); (len(got) == 1) != tc.wantStop {
+					t.Errorf("stop calls = %v, want stop %t", got, tc.wantStop)
+				}
+			})
+		})
+	}
+}

@@ -66,6 +66,7 @@ var Catalogue = map[string]Want{
 	"runner.vm.exited":        {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "process.exit.code": slog.KindInt64}},
 	"runner.vm.remove.failed": {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.id": slog.KindString}), Optional: errorOptional},
 	"runner.exited":           {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString, "runner.duration": slog.KindFloat64, "runner.busy": slog.KindBool}},
+	"runner.stop.failed":      {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}), Optional: errorOptional},
 	"runner.stopped": {
 		Levels:     []slog.Level{slog.LevelInfo},
 		Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString, "runner.stop.reason": slog.KindString},

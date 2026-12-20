@@ -186,8 +186,9 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session in the macOS VM |
 | `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
 | `runner.exited` | INFO | `runner.id`, `runner.class`, `runner.duration`, `runner.busy` |
-| `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`), `runner.idle.duration` (idle only) |
-| `runner.removed` | INFO | `runner.id`, `runner.class`; written when GitHub removed the registration of a runner that exited before it took a job |
+| `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `handover`, `surplus`), `runner.idle.duration` (idle only) |
+| `runner.stop.failed` | ERROR | `runner.id`, `runner.class`, `error.type`, `exception.*` |
+| `runner.removed` | INFO | `runner.id`, `runner.class`; written when GitHub accepts deregistration |
 | `runner.remove.failed` | ERROR | `runner.id`, `runner.class`, `error.type`, `exception.*` |
 | `runner.class.paused` | ERROR | `runner.id`, `runner.class`, `runner.early_exits`, `runner.pause.duration` |
 | `repair.step.done` | INFO | `runner.class`, `runner.repair.step` (`system_check`, `pull`) |
@@ -225,7 +226,7 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 | `runner_scaler_class_paused` | gauge, 1 while the class is paused after early exits, 0 otherwise | `runner_class` |
 | `runner_scaler_job_queue_duration_seconds` | histogram, buckets 1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600 | `runner_class`, `vcs_repository_name` |
 | `runner_scaler_job_duration_seconds` | histogram, buckets 10, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200 | `runner_class`, `vcs_repository_name`, `cicd_pipeline_task_run_result` |
-| `runner_scaler_runner_exits_total` | counter | `runner_class`, `reason` (`job`, `idle`, `early`, `shutdown`) |
+| `runner_scaler_runner_exits_total` | counter | `runner_class`, `reason` (`job`, `idle`, `surplus`, `early`, `shutdown`) |
 | `runner_scaler_runner_nonzero_exits_total` | counter, a container or VM that exited with a code other than 0 | `runner_class` |
 | `runner_scaler_container_memory_bytes` | histogram, one observation of each available statistic per sampled container | `runner_class`, `statistic` (`minimum`, `mean`, `peak`) |
 | `runner_scaler_container_cpu_cores` | histogram, one observation of each statistic per container with two or more samples | `runner_class`, `statistic` (`minimum`, `mean`, `maximum`) |
@@ -234,7 +235,7 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 | `cicd_system_errors_total` | counter | `cicd_system_component` (`listener`, `registration`, `podman`, `tart`), `error_type` (the `error.type` of the log line) |
 | `runner_scaler_build_info` | gauge, always 1 | `version` |
 
-A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` when the scaler stopped an idle runner, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
+A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` when the scaler stopped an idle runner, `surplus` when it retired an idle runner above the class limit, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
 
 In a container, `metrics.listen` is `0.0.0.0:<port>`, and the port is published on `127.0.0.1` of the host only.
 

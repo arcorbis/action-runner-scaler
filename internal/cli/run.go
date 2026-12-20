@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
@@ -287,11 +288,18 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 	if err != nil {
 		return fmt.Errorf("open the message session: %w", err)
 	}
+	var scale *scaler.Scaler
 	defer func() {
-		if err := session.Close(context.WithoutCancel(ctx)); err != nil {
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := session.Close(shutdown); err != nil {
 			registry.ListenerError(err)
 			logger.Error("close the message session failed", logging.Event(logging.EventSessionCloseFailed),
 				slog.String(logging.AttributeClass, string(class.Name)), logging.Error(err))
+			return
+		}
+		if scale != nil && ctx.Err() != nil {
+			scale.RetireIdle(shutdown)
 		}
 	}()
 	maximum := b.maximum
@@ -309,7 +317,7 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 	if err != nil {
 		return err
 	}
-	scale, err := scaler.New(scaler.Config{
+	scale, err = scaler.New(scaler.Config{
 		Host:          cfg.Host,
 		Class:         class,
 		Image:         b.image,
