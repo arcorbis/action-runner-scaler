@@ -3,13 +3,13 @@ FROM ghcr.io/actions/actions-runner:2.339.1
 USER root
 
 # renovate: datasource=github-releases depName=cli/cli
-ENV GH_VERSION=2.107.0
+ENV GH_VERSION=2.108.0
 # renovate: datasource=github-releases depName=jqlang/jq extractVersion=^jq-(?<version>.+)$
 ENV JQ_VERSION=1.8.2
 # renovate: datasource=github-releases depName=mikefarah/yq
 ENV YQ_VERSION=4.55.1
 # renovate: datasource=node-version depName=node versioning=node
-ENV NODE_VERSION=26.15.0
+ENV NODE_VERSION=26.15.1
 ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
     AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
 
