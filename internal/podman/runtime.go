@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/arcorbis/action-runner-scaler/internal/logging"
@@ -166,6 +168,10 @@ func (r *Runtime) Output(ctx context.Context, arguments ...string) (string, erro
 func (r *Runtime) output(ctx context.Context, arguments ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 	command := exec.CommandContext(ctx, r.path, arguments...)
+	if runtime.GOOS == "darwin" && len(arguments) >= 2 && arguments[0] == "machine" && arguments[1] == "start" {
+		// The VM and its network helper must outlive the scaler's launchd process group.
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	command.Env = r.childEnvironment(nil)
 	command.Stdout = &stdout
 	command.Stderr = &stderr

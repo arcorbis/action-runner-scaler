@@ -404,6 +404,7 @@ func TestAdoptedContainerKeepsTheMachineUpUntilItIsGone(t *testing.T) {
 		if r.commands.Count(stopCall) != 0 {
 			t.Fatal("stopped with an adopted container")
 		}
+		assertCalls(t, r.commands, inspectCall)
 		r.inner.ExitName("adopted")
 		synctest.Wait()
 		time.Sleep(idleDelay)

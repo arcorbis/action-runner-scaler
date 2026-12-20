@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -708,5 +710,32 @@ func TestRunSignalsOnlineFromRunnerOutput(t *testing.T) {
 	case <-online:
 	default:
 		t.Fatal("runner output did not signal readiness")
+	}
+}
+
+func TestMachineStartUsesItsOwnProcessGroupOnDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd behavior applies to Darwin")
+	}
+	path := filepath.Join(t.TempDir(), "podman")
+	program := "#!/bin/sh\npgid=$(/bin/ps -o pgid= -p $$) || exit 1\necho $$ $pgid\n"
+	if err := os.WriteFile(path, []byte(program), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	podmanRuntime, err := podman.New(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := podmanRuntime.Output(t.Context(), "machine", "start", testMachine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidAndGroup := strings.Fields(output)
+	if len(pidAndGroup) != 2 {
+		t.Fatalf("wanted a PID and PGID, got %q", output)
+	}
+	pid, err := strconv.Atoi(pidAndGroup[0])
+	if err != nil || pid <= 1 || pidAndGroup[0] != pidAndGroup[1] {
+		t.Errorf("machine start PID and PGID = %q, want the same valid PID", output)
 	}
 }

@@ -51,7 +51,7 @@ chmod +x action-runner-scaler_linux_arm64
 
 ## Service
 
-`action-runner-scaler install --config /absolute/path/config.json` writes the current user's launchd agent on macOS or systemd user unit on Linux. The command prints the service manager command for loading the unit. The `--force` flag replaces an existing unit.
+`action-runner-scaler install --config /absolute/path/config.json` writes the current user's launchd agent on macOS or systemd user unit on Linux. The command prints the service manager command for loading the unit. The `--force` flag replaces an existing unit. On macOS, regenerate and reload an existing agent to apply changes to its property list.
 
 The binary and configuration paths must be absolute. On Linux, these paths cannot contain whitespace, control characters or `%`.
 
