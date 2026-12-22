@@ -2,10 +2,13 @@ package tart_test
 
 import (
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -110,5 +113,68 @@ func TestTheParentCountsTheEndThatTheSupervisorReports(t *testing.T) {
 				t.Errorf("non-zero exits %v and %d tart errors, want %d for macos and %d", counts.nonZero, counts.tartErrors, c.nonZero, c.tartErrors)
 			}
 		})
+	}
+}
+
+// supervisorFIFO, in the environment of the supervisor, names a FIFO and makes the supervisor fail to start.
+const supervisorFIFO = "TART_TEST_SUPERVISOR_FIFO"
+
+// failToStart starts a program that holds the FIFO open for writing, then reports a wrong byte on the ready pipe
+// and waits for that program.
+func failToStart(fifo string) int {
+	ready := tart.ReadyPipe()
+	held, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+	if err != nil {
+		return 92
+	}
+	program := exec.Command("/bin/sleep", "60")
+	program.ExtraFiles = []*os.File{held}
+	if err := program.Start(); err != nil {
+		return 93
+	}
+	_ = held.Close()
+	_, _ = ready.Write([]byte{'X'})
+	_ = program.Wait()
+	return 0
+}
+
+func TestAFailedStartKillsTheProgramsOfTheSupervisor(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "held")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opened := make(chan *os.File, 1)
+	go func() {
+		reader, err := os.OpenFile(fifo, os.O_RDONLY, 0)
+		if err != nil {
+			close(opened)
+			return
+		}
+		opened <- reader
+	}()
+	runtime, system := superviseScripts(t, 0, false)
+	system.Environment = append(system.Environment, supervisorFIFO+"="+fifo)
+	if _, err := system.Supervise(runtime, netip.MustParseAddr(address), request()); err == nil {
+		t.Fatal("Supervise = nil error after a wrong report on the ready pipe")
+	}
+	var reader *os.File
+	select {
+	case reader = <-opened:
+	case <-time.After(childLimit):
+		t.Fatal("the supervisor did not open the FIFO")
+	}
+	if reader == nil {
+		t.Fatal("the FIFO did not open")
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	ended := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, reader)
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(childLimit):
+		t.Fatal("a program of the supervisor outlived its failed start")
 	}
 }

@@ -64,7 +64,8 @@ func (system System) Supervise(r *Runtime, address netip.Addr, request runner.Re
 	_ = write.Close()
 	if err := awaitSupervisor(read); err != nil {
 		read.Close()
-		_ = command.Process.Kill()
+		// The supervisor leads its process group: the kill also reaches the programs that it started.
+		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
 		_ = command.Wait()
 		return nil, err
 	}
