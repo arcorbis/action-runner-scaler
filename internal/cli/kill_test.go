@@ -8,12 +8,14 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/arcorbis/action-runner-scaler/internal/cli"
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
@@ -151,5 +153,62 @@ func TestStopLeavesAStoppedPodmanMachineStopped(t *testing.T) {
 	}
 	if got := h.podman.Stopped(); len(got) != 0 {
 		t.Errorf("removed runners from a stopped machine: %v", got)
+	}
+}
+
+// containerNotKnown is the failure of podman rm on a container that Podman lists but whose storage it cannot find.
+func containerNotKnown(t *testing.T) error {
+	t.Helper()
+	exit := exec.Command("sh", "-c", "exit 125").Run()
+	return fmt.Errorf("stop container: %w", &logging.CommandError{
+		Program: "podman", Verb: "rm", Cause: logging.ExitContainerNotKnown, Detail: "private store detail", Err: exit,
+	})
+}
+
+func TestKillAllLeavesADeadContainerItCannotRemoveWithoutFailing(t *testing.T) {
+	dead := hostLabel + "-small-dead0001"
+	pod := newFakePodman(map[runner.ClassName][]string{"small": {dead}})
+	pod.Runtime.Dead = []string{dead}
+	pod.Runtime.StopErr = map[string]error{dead: containerNotKnown(t)}
+	var out, errOut bytes.Buffer
+	deps := cli.Dependencies{
+		NewPodman: func(string, []string, *slog.Logger, podman.Recorder) (cli.Podman, error) { return pod, nil },
+		Stdout:    &out,
+	}
+	path := writeConfig(t, "/unused/app-key", map[string]int{"small": 1}, "")
+	if err := cli.Run(context.Background(), []string{"kill-all", "--config", path, "--force"}, deps, &errOut); err != nil {
+		t.Fatalf("error = %v, want none: the container runs nothing", err)
+	}
+	if got := out.String(); got != "Stopped 0 runners\n" {
+		t.Errorf("output = %q, want no removal", got)
+	}
+	want := "Left 1 containers that run nothing and that could not be removed:\n" +
+		"  small runner dead0001: podman rm: exit status 125: container_not_known\n"
+	if got := errOut.String(); got != want {
+		t.Errorf("standard error = %q, want %q", got, want)
+	}
+	if strings.Contains(errOut.String(), "private store detail") {
+		t.Error("the error output of podman reached the terminal")
+	}
+}
+
+func TestKillAllFailsOnARunningContainerItCannotRemoveAndNamesTheCause(t *testing.T) {
+	dead := hostLabel + "-small-dead0001"
+	live := hostLabel + "-small-a11e0001"
+	pod := newFakePodman(map[runner.ClassName][]string{"small": {dead, live}})
+	pod.Runtime.Dead = []string{dead}
+	pod.Runtime.StopErr = map[string]error{dead: containerNotKnown(t), live: containerNotKnown(t)}
+	var errOut bytes.Buffer
+	deps := cli.Dependencies{
+		NewPodman: func(string, []string, *slog.Logger, podman.Recorder) (cli.Podman, error) { return pod, nil },
+		Stdout:    io.Discard,
+	}
+	path := writeConfig(t, "/unused/app-key", map[string]int{"small": 1}, "")
+	err := cli.Run(context.Background(), []string{"kill-all", "--config", path, "--force"}, deps, &errOut)
+	if err == nil || err.Error() != "stop small runner a11e0001: podman rm: exit status 125: container_not_known" {
+		t.Fatalf("error = %v, want the running container and the cause of its failed removal", err)
+	}
+	if !strings.Contains(errOut.String(), "small runner dead0001") || strings.Contains(errOut.String(), "a11e0001") {
+		t.Errorf("standard error = %q, want only the dead container", errOut.String())
 	}
 }

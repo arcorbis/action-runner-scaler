@@ -90,3 +90,18 @@ func TestTheVerbOfACommandIsItsLeadingFixedWords(t *testing.T) {
 		}
 	}
 }
+
+func TestTheMessageOfAnErrorIsItsSafeParts(t *testing.T) {
+	err := fmt.Errorf("stop container private-host-small-deadbeef: %w", &logging.CommandError{
+		Program: "podman", Verb: "rm", Cause: logging.ExitContainerNotKnown, Detail: commandDetail, Err: exitStatus(t, 125),
+	})
+	if got, want := logging.Message(err), "podman rm: exit status 125: container_not_known"; got != want {
+		t.Errorf("Message = %q, want %q", got, want)
+	}
+	if got := logging.Message(errors.New("private backend detail")); got != "" {
+		t.Errorf("Message of an unsafe error = %q, want none", got)
+	}
+	if got := logging.Message(nil); got != "" {
+		t.Errorf("Message(nil) = %q, want none", got)
+	}
+}

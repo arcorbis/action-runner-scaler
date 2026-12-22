@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/arcorbis/action-runner-scaler/internal/config"
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 	"github.com/arcorbis/action-runner-scaler/internal/service/launchd"
 	"github.com/arcorbis/action-runner-scaler/internal/service/systemd"
@@ -57,13 +58,17 @@ func killAll(ctx context.Context, command string, args []string, deps Dependenci
 
 	removed := 0
 	var failures []error
+	// left holds the containers that run nothing and that the runtime could not remove: they hold no job, so they
+	// make no failure of the command.
+	var left []string
 	for _, backend := range backends {
 		class := backend.class.Name
 		names, err := backend.runtime.List(ctx, class)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("list %s runners", class))
+			failures = append(failures, fmt.Errorf("list %s runners%s", class, cause(err)))
 			continue
 		}
+		var dead map[string]bool
 		for _, name := range names {
 			if err := ctx.Err(); err != nil {
 				return errors.Join(append(failures, err)...)
@@ -71,15 +76,54 @@ func killAll(ctx context.Context, command string, args []string, deps Dependenci
 			if name == backend.image || !runner.IsName(cfg.Host, class, name) {
 				continue
 			}
-			if err := backend.runtime.Stop(ctx, name); err != nil {
-				failures = append(failures, fmt.Errorf("stop %s runner %s", class, runner.ID(name)))
+			stopErr := backend.runtime.Stop(ctx, name)
+			if stopErr == nil {
+				removed++
 				continue
 			}
-			removed++
+			if dead == nil {
+				dead = deadNames(ctx, backend.runtime, class)
+			}
+			line := fmt.Sprintf("%s runner %s%s", class, runner.ID(name), cause(stopErr))
+			if dead[name] {
+				left = append(left, line)
+				continue
+			}
+			failures = append(failures, errors.New("stop "+line))
 		}
 	}
 	_, err = fmt.Fprintf(deps.Stdout, "Stopped %d runners\n", removed)
+	if err == nil && len(left) > 0 {
+		_, err = fmt.Fprintf(stderr, "Left %d containers that run nothing and that could not be removed:\n  %s\n",
+			len(left), strings.Join(left, "\n  "))
+	}
 	return errors.Join(append(failures, err)...)
+}
+
+// cause returns the safe text of err after a colon, or nothing when it has none.
+func cause(err error) string {
+	if message := logging.Message(err); message != "" {
+		return ": " + message
+	}
+	return ""
+}
+
+// deadNames returns the containers of the class that run nothing, as far as the runtime can tell. A runtime that
+// cannot list them, or a failed list, gives none, so every failed removal stays a failure.
+func deadNames(ctx context.Context, runtime runner.Runtime, class runner.ClassName) map[string]bool {
+	found := map[string]bool{}
+	lister, ok := runtime.(runner.DeadLister)
+	if !ok {
+		return found
+	}
+	names, err := lister.ListDead(ctx, class)
+	if err != nil {
+		return found
+	}
+	for _, name := range names {
+		found[name] = true
+	}
+	return found
 }
 
 // stoppedServiceBackends can clean a running machine without starting a stopped one.
