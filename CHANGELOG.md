@@ -1,5 +1,23 @@
 # Changelog
 
+## [3.0.0](https://github.com/arcorbis/action-runner-scaler/compare/v2.2.0...v3.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **scaler:** classes is a list of class names, and the new capacity object, with cpus and memory_gib, is required. The map of class to maximum is refused with an error that names the change. A class whose single runner does not fit in capacity is refused. small is now 2 CPUs and 4 GiB, and medium 3 CPUs and 6 GiB.
+
+### Features
+
+* **podman:** report the working set of each runner container ([#177](https://github.com/arcorbis/action-runner-scaler/issues/177)) ([d1ba8c6](https://github.com/arcorbis/action-runner-scaler/commit/d1ba8c6c2b41f05dc1ca1dc3ad3bff9323abd074))
+* **scaler:** share one cpu and memory budget across runner classes ([#176](https://github.com/arcorbis/action-runner-scaler/issues/176)) ([61a883f](https://github.com/arcorbis/action-runner-scaler/commit/61a883fa6c77fb393a9200612ec95ab348d4479f))
+
+
+### Bug Fixes
+
+* **cli:** let stop finish when only containers podman cannot remove stay ([#180](https://github.com/arcorbis/action-runner-scaler/issues/180)) ([b317ed4](https://github.com/arcorbis/action-runner-scaler/commit/b317ed4b24eec925a08be856a8f02d8a53a7fd99))
+* **scaler:** remove dead containers instead of adopting them ([#175](https://github.com/arcorbis/action-runner-scaler/issues/175)) ([48384cf](https://github.com/arcorbis/action-runner-scaler/commit/48384cf342750bf290b2a086d582041a36bd7027)), closes [#174](https://github.com/arcorbis/action-runner-scaler/issues/174)
+
 ## [2.2.0](https://github.com/arcorbis/action-runner-scaler/compare/v2.1.1...v2.2.0) (2026-12-22)
 
 
