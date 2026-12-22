@@ -276,7 +276,7 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.dead.removed` | WARN | `runner.id`, `runner.class`; written when a container of the class that does not run was removed instead of adopted |
 | `runner.dead.list.failed` | WARN | `runner.class`, `error.type`, `exception.*`; the adoption goes on |
 | `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code`, `runner.exit.cause` on WARN |
-| `runner.container.resources` | INFO | `runner.id`, `runner.class`, sample count and duration, memory minimum, peak, mean and limit in bytes, observed OOM kills, CPU time and throttled time in seconds, and minimum, maximum and mean CPU usage in cores |
+| `runner.container.resources` | INFO | `runner.id`, `runner.class`, sample count and duration, memory minimum, peak, mean and limit in bytes, working set peak and mean in bytes (`runner.container.memory.working_set.peak`, `runner.container.memory.working_set.mean`), observed OOM kills, CPU time and throttled time in seconds, and minimum, maximum and mean CPU usage in cores |
 | `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session, `runner.exit.cause` on WARN |
 | `runner.vm.orphan.removed` | WARN | `runner.id`; written when an adopted VM that tart lists as stopped was deleted |
 | `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
@@ -335,7 +335,7 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 | `runner_scaler_job_duration_seconds` | histogram, buckets 10, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200 | `runner_class`, `vcs_repository_name`, `cicd_pipeline_task_run_result` |
 | `runner_scaler_runner_exits_total` | counter | `runner_class`, `reason` (`job`, `idle`, `surplus`, `early`, `shutdown`) |
 | `runner_scaler_runner_nonzero_exits_total` | counter, a container or VM that exited with a code other than 0 | `runner_class` |
-| `runner_scaler_container_memory_bytes` | histogram, one observation of each available statistic per sampled container | `runner_class`, `statistic` (`minimum`, `mean`, `peak`) |
+| `runner_scaler_container_memory_bytes` | histogram, one observation of each available statistic per sampled container | `runner_class`, `statistic` (`minimum`, `mean`, `peak`, `working_set_mean`, `working_set_peak`) |
 | `runner_scaler_container_cpu_cores` | histogram, one observation of each statistic per container with two or more samples | `runner_class`, `statistic` (`minimum`, `mean`, `maximum`) |
 | `runner_scaler_container_oom_kills_total` | counter, OOM kills observed in sampled cgroups | `runner_class` |
 | `runner_scaler_listener_last_message_timestamp_seconds` | gauge, the Unix time of the last answer to a poll | `runner_class` |
@@ -349,6 +349,8 @@ In a container, `metrics.listen` is `0.0.0.0:<port>`, and the port is published 
 The scaler samples newly started Linux containers every five seconds. It reports the sampled memory minimum and a time-weighted estimate of mean memory. The kernel supplies the memory high water mark at the last sample. CPU usage is the change in cgroup CPU time divided by elapsed wall time. CPU minimum and maximum are interval rates, and mean CPU usage covers the measured window. CPU rates and mean memory require at least two samples. The scaler can report earlier samples after a container dies, but a kill after the final sample can escape observation. The runner completion log reads the final cgroup counters when the runner survives.
 
 Alloy can scrape the scaler's `/metrics` endpoint with [`prometheus.scrape`](https://grafana.com/docs/alloy/latest/reference/components/prometheus/prometheus.scrape/) and forward those series to a Prometheus-compatible receiver. Feed the scaler's JSON log to [`loki.process`](https://grafana.com/docs/alloy/latest/reference/components/loki/loki.process/) using the Loki fields above. Store the event name as `event_name` and `attributes["runner.id"]` as `runner_id` in structured metadata. The runner ID correlates the resource event with `job.completed` and stays out of Prometheus labels and Loki stream labels.
+
+The minimum, mean and peak of the memory count the page cache of the container, which the kernel reclaims before it kills a process. The working set leaves out the inactive file cache of `memory.stat`, so it shows the memory a job needs. The scaler reads it every 5 seconds, so its peak can miss a spike shorter than that. A container whose `memory.stat` has no `inactive_file` has no working set.
 
 A Grafana panel can query the 95th percentile of peak RAM by runner class using `histogram_quantile(0.95, sum by (le, runner_class) (rate(runner_scaler_container_memory_bytes_bucket{statistic="peak"}[1h])))`. For an individual runner, select `{service_name="action-runner-scaler"} | event_name="runner.container.resources" | runner_id="<id>"` in Loki. The JSON attributes contain that runner's minimum, peak and mean values and the duration covered by the samples.
 
