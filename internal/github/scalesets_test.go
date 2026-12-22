@@ -32,6 +32,20 @@ func typed(names ...string) []scaleset.Label {
 	return out
 }
 
+// testClasses returns the small, medium and large classes, in that order.
+func testClasses(t *testing.T) []runner.Class {
+	t.Helper()
+	var classes []runner.Class
+	for _, name := range []string{"small", "medium", "large"} {
+		class, err := runner.LookupClass(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		classes = append(classes, class)
+	}
+	return classes
+}
+
 // idsOf returns the scale set ID of each class.
 func idsOf(sets map[runner.ClassName]github.ScaleSet) map[runner.ClassName]int {
 	ids := make(map[runner.ClassName]int, len(sets))
@@ -43,7 +57,7 @@ func idsOf(sets map[runner.ClassName]github.ScaleSet) map[runner.ClassName]int {
 
 func TestEnsureCreatesAbsentScaleSets(t *testing.T) {
 	fake := &fakeClient{groups: map[string]int{"homelab": 7}}
-	ids, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes())
+	ids, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, testClasses(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +92,7 @@ func TestEnsureReusesAScaleSetWithTheSameLabelsInAnyOrder(t *testing.T) {
 			"host1-large":  {ID: 13, Name: "host1-large", Labels: typed("self-hosted", "Linux", "large", "ARM64")},
 		},
 	}
-	ids, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes())
+	ids, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, testClasses(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +164,7 @@ func TestEnsureNamesTheClassWhoseDeleteFails(t *testing.T) {
 		keepLabels: true,
 		deleteErr:  cause,
 	}
-	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes()[1:2])
+	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, testClasses(t)[1:2])
 	if err == nil || !strings.Contains(err.Error(), `size class "medium"`) || !errors.Is(err, cause) {
 		t.Fatalf("error = %v, want one naming medium and wrapping the cause", err)
 	}
@@ -161,7 +175,7 @@ func TestEnsureNamesTheClassWhoseDeleteFails(t *testing.T) {
 
 func TestEnsureRefusesAScaleSetCreatedWithoutAWantedLabel(t *testing.T) {
 	fake := &fakeClient{groups: map[string]int{"homelab": 7}, dropOnCreate: "self-hosted"}
-	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes()[:1])
+	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, testClasses(t)[:1])
 	if err == nil || !strings.Contains(err.Error(), `size class "small"`) || !strings.Contains(err.Error(), "self-hosted") {
 		t.Fatalf("error = %v, want one naming small and the dropped label", err)
 	}
@@ -208,7 +222,7 @@ func TestEnsureUpdatesAScaleSetWithOtherLabels(t *testing.T) {
 
 func TestEnsureNamesTheUnknownRunnerGroup(t *testing.T) {
 	fake := &fakeClient{groups: map[string]int{"homelab": 7}}
-	_, err := github.EnsureScaleSets(context.Background(), fake, "missing", "host1", runner.ARM64, runner.Classes())
+	_, err := github.EnsureScaleSets(context.Background(), fake, "missing", "host1", runner.ARM64, testClasses(t))
 	if err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Fatalf("error = %v, want one naming the group", err)
 	}
@@ -219,7 +233,7 @@ func TestEnsureNamesTheUnknownRunnerGroup(t *testing.T) {
 
 func TestEnsureTheDefaultGroupIsGroupOne(t *testing.T) {
 	fake := &fakeClient{}
-	if _, err := github.EnsureScaleSets(context.Background(), fake, scaleset.DefaultRunnerGroup, "host1", runner.X64, runner.Classes()[:1]); err != nil {
+	if _, err := github.EnsureScaleSets(context.Background(), fake, scaleset.DefaultRunnerGroup, "host1", runner.X64, testClasses(t)[:1]); err != nil {
 		t.Fatal(err)
 	}
 	if len(fake.groupLookup) != 0 {
@@ -236,7 +250,7 @@ func TestEnsureNamesTheClassWhoseCreateFails(t *testing.T) {
 		groups:    map[string]int{"homelab": 7},
 		createErr: map[string]error{"host1-medium": cause},
 	}
-	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes())
+	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, testClasses(t))
 	if err == nil || !strings.Contains(err.Error(), `size class "medium"`) || !errors.Is(err, cause) {
 		t.Fatalf("error = %v, want one naming medium and wrapping the cause", err)
 	}
@@ -249,7 +263,7 @@ func TestEnsureNamesTheClassWhoseUpdateFails(t *testing.T) {
 		existing:  map[string]*scaleset.RunnerScaleSet{"host1-large": {ID: 13, Labels: typed("large")}},
 		updateErr: cause,
 	}
-	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes()[2:])
+	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, testClasses(t)[2:])
 	if err == nil || !strings.Contains(err.Error(), `size class "large"`) || !errors.Is(err, cause) {
 		t.Fatalf("error = %v, want one naming large and wrapping the cause", err)
 	}
@@ -258,7 +272,7 @@ func TestEnsureNamesTheClassWhoseUpdateFails(t *testing.T) {
 func TestEnsureNamesTheClassWhoseLookupFails(t *testing.T) {
 	cause := errors.New("multiple runner scale sets found")
 	fake := &fakeClient{groups: map[string]int{"homelab": 7}, getErr: cause}
-	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes())
+	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, testClasses(t))
 	if err == nil || !strings.Contains(err.Error(), `size class "small"`) || !errors.Is(err, cause) {
 		t.Fatalf("error = %v, want one naming small and wrapping the cause", err)
 	}
@@ -269,7 +283,7 @@ func TestEnsureNamesTheClassWhoseLookupFails(t *testing.T) {
 
 func TestEnsureRejectsAnEmptyRunnerGroupAnswer(t *testing.T) {
 	fake := &fakeClient{groups: map[string]int{"homelab": 7}, nilGroup: true}
-	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, runner.Classes())
+	_, err := github.EnsureScaleSets(context.Background(), fake, "homelab", "host1", runner.ARM64, testClasses(t))
 	if err == nil || !strings.Contains(err.Error(), "homelab") {
 		t.Fatalf("error = %v, want one naming the group", err)
 	}

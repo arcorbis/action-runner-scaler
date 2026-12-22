@@ -50,10 +50,24 @@ type Class struct {
 	ShmMiB int
 }
 
+// HighMemorySuffix ends the name of a class with twice the memory of the class of the same size.
+const HighMemorySuffix = "-hm"
+
+// classes gives each size its number of CPUs and 2 GiB of memory per CPU. The variant with HighMemorySuffix doubles the memory.
 var classes = []Class{
-	{Name: "small", Backend: BackendPodman, Size: "small", CPUs: 1, MemoryMiB: 2048, ShmMiB: 256},
-	{Name: "medium", Backend: BackendPodman, Size: "medium", CPUs: 3, MemoryMiB: 5120, ShmMiB: 1024},
-	{Name: "large", Backend: BackendPodman, Size: "large", CPUs: 4, MemoryMiB: 8192, ShmMiB: 2048},
+	podmanClass("xsmall", 1, 2048, 256),
+	podmanClass("xsmall"+HighMemorySuffix, 1, 4096, 256),
+	podmanClass("small", 2, 4096, 512),
+	podmanClass("small"+HighMemorySuffix, 2, 8192, 512),
+	podmanClass("medium", 3, 6144, 1024),
+	podmanClass("medium"+HighMemorySuffix, 3, 12288, 1024),
+	podmanClass("large", 4, 8192, 2048),
+	podmanClass("large"+HighMemorySuffix, 4, 16384, 2048),
+	podmanClass("xlarge", 6, 12288, 2048),
+}
+
+func podmanClass(name ClassName, cpus, memoryMiB, shmMiB int) Class {
+	return Class{Name: name, Backend: BackendPodman, Size: string(name), CPUs: cpus, MemoryMiB: memoryMiB, ShmMiB: shmMiB}
 }
 
 // macOS is the class of the runners in a macOS VM. The VM image sets its resources.

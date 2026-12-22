@@ -48,9 +48,15 @@ func TestBuildLimitsTheContainerToItsClass(t *testing.T) {
 		memory string
 		shm    string
 	}{
-		{"small", "1", "2048m", "256m"},
-		{"medium", "3", "5120m", "1024m"},
+		{"xsmall", "1", "2048m", "256m"},
+		{"xsmall-hm", "1", "4096m", "256m"},
+		{"small", "2", "4096m", "512m"},
+		{"small-hm", "2", "8192m", "512m"},
+		{"medium", "3", "6144m", "1024m"},
+		{"medium-hm", "3", "12288m", "1024m"},
 		{"large", "4", "8192m", "2048m"},
+		{"large-hm", "4", "16384m", "2048m"},
+		{"xlarge", "6", "12288m", "2048m"},
 	}
 	for _, c := range cases {
 		t.Run(c.class, func(t *testing.T) {

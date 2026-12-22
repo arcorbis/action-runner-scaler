@@ -185,9 +185,17 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 
 | Class | CPUs | Memory | Shared memory |
 |---|---|---|---|
-| `small` | 1 | 2048 MiB | 256 MiB |
-| `medium` | 3 | 5120 MiB | 1024 MiB |
-| `large` | 4 | 8192 MiB | 2048 MiB |
+| `xsmall` | 1 | 2 GiB | 256 MiB |
+| `xsmall-hm` | 1 | 4 GiB | 256 MiB |
+| `small` | 2 | 4 GiB | 512 MiB |
+| `small-hm` | 2 | 8 GiB | 512 MiB |
+| `medium` | 3 | 6 GiB | 1 GiB |
+| `medium-hm` | 3 | 12 GiB | 1 GiB |
+| `large` | 4 | 8 GiB | 2 GiB |
+| `large-hm` | 4 | 16 GiB | 2 GiB |
+| `xlarge` | 6 | 12 GiB | 2 GiB |
+
+The size of a class gives its CPUs. A class has 2 GiB of memory per CPU. The suffix `-hm` doubles the memory of its size.
 
 Every runner has four labels: `self-hosted`, its system, its architecture and its size. A runner of a size class has `self-hosted`, `Linux`, the architecture and `<class>`. A runner of the `macos` class runs in a macOS VM and has `self-hosted`, `macOS`, the architecture and `medium`. A job asks for `self-hosted`, the size and the system it needs, for example `runs-on: [self-hosted, Linux, small]`; GitHub compares labels without regard to case.
 
