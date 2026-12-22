@@ -24,6 +24,11 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -race -count=1 ./...
+      - name: System test
+        run: |
+          podman --version
+          go vet -tags system ./internal/systemtest
+          go test -race -tags system -count=1 -v ./internal/systemtest
       - name: Install actionlint
         run: |
           curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz

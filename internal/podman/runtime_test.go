@@ -3,6 +3,7 @@ package podman_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -509,6 +510,63 @@ esac
 	}
 }
 
+func TestStopRemovesAContainerWithoutStorageInsideTheMachine(t *testing.T) {
+	const (
+		id       = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		notKnown = `Error: getting container from store "0123456789ab": container not known`
+		inside   = "machine ssh action-runners podman rm --force " + id
+	)
+	cases := map[string]struct {
+		machine, failure string
+		insideExit       int
+		stays            bool
+		wantInside, want bool
+	}{
+		"the machine removes it":          {"action-runners", notKnown, 0, false, true, true},
+		"the machine leaves it":           {"action-runners", notKnown, 0, true, true, false},
+		"the machine fails":               {"action-runners", notKnown, 125, true, true, false},
+		"podman runs on the host":         {"", notKnown, 0, false, false, false},
+		"podman fails for another reason": {"action-runners", "Error: boom", 0, false, false, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			directory := t.TempDir()
+			binary, calls, gone := filepath.Join(directory, "podman"), filepath.Join(directory, "calls"), filepath.Join(directory, "gone")
+			remove := "touch '" + gone + "'"
+			if tc.stays {
+				remove = ":"
+			}
+			script := fmt.Sprintf(`#!/bin/sh
+echo "$*" >> '%s'
+case "$*" in
+  'rm --force --ignore -- '*) echo '%s' >&2; exit 125 ;;
+  'ps --all --no-trunc --filter name=^%s$ --format {{.ID}}') [ -e '%s' ] || echo '%s' ;;
+  '%s') %s; exit %d ;;
+  *) exit 2 ;;
+esac
+`, calls, tc.failure, testRunner, gone, id, inside, remove, tc.insideExit)
+			if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := podman.New(binary, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime.MachineName = tc.machine
+			if err := runtime.Stop(t.Context(), testRunner); (err == nil) != tc.want {
+				t.Errorf("Stop = %v, want success %t", err, tc.want)
+			}
+			recorded, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(recorded), "machine ssh"); got != tc.wantInside {
+				t.Errorf("removal inside the machine = %t, want %t; calls:\n%s", got, tc.wantInside, recorded)
+			}
+		})
+	}
+}
+
 func TestWaitWatchesTheContainerWithExactArguments(t *testing.T) {
 	r := newRig(t)
 	r.runtime = withEnvironment(t, r, r.gated()...)
@@ -861,7 +919,7 @@ func TestListDeadFiltersOnTheClassAndTheStatesThatDoNotRun(t *testing.T) {
 		t.Fatalf("names = %q, want %q", names, want)
 	}
 	want := []string{"ps", "--all", "--filter", "label=action-runner-scaler.class=small",
-		"--filter", "status=created", "--filter", "status=exited", "--filter", "status=stopped", "--filter", "status=dead",
+		"--filter", "status=created", "--filter", "status=exited", "--filter", "status=stopped",
 		"--format", "{{.Names}}"}
 	assertSingleCall(t, r, want)
 }

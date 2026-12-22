@@ -71,3 +71,32 @@ func TestAdoptLeavesADeadContainerOfAnotherHostAlone(t *testing.T) {
 		}
 	})
 }
+
+func TestAnEarlyExitRemovesWhatIsLeftOfItsContainer(t *testing.T) {
+	cases := map[string]struct {
+		stopErr error
+		failed  int
+	}{
+		"the removal works": {nil, 0},
+		"the removal fails": {errors.New("store cannot resolve it"), 1},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, 2)
+				r.startRunners(t, 2)
+				early := r.runnerName(t, 0)
+				r.runtime.StopErr = map[string]error{early: tc.stopErr}
+				r.runtime.Exit(0)
+				synctest.Wait()
+				if got := r.runtime.Stopped(); !slices.Equal(got, []string{early}) {
+					t.Fatalf("Stop calls = %v, want only the runner that exited early, %s", got, early)
+				}
+				if got := len(r.logs.Events("runner.stop.failed")); got != tc.failed {
+					t.Fatalf("%d runner.stop.failed records, want %d:\n%s", got, tc.failed, r.logs)
+				}
+				r.logs.CheckAll(t)
+			})
+		})
+	}
+}

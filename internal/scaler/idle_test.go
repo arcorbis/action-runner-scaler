@@ -328,12 +328,13 @@ func TestARunnerThatExitedIsNotStopped(t *testing.T) {
 		r.startRunners(t, 1)
 		r.runtime.Exit(0)
 		synctest.Wait()
+		removed := len(r.runtime.Stopped())
 		time.Sleep(testIdleDelay + time.Second)
 		if err := r.scale(t, message(0)); err != nil {
 			t.Fatal(err)
 		}
-		if got := r.runtime.Stopped(); len(got) != 0 {
-			t.Fatalf("Stop calls = %v, want none after the exit", got)
+		if got := r.runtime.Stopped(); len(got) != removed {
+			t.Fatalf("Stop calls = %v, want none more after the exit", got)
 		}
 	})
 }

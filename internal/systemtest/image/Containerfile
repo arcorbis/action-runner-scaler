@@ -1,0 +1,5 @@
+FROM docker.io/library/alpine:3.24.4
+
+RUN adduser -D runner
+
+COPY --chown=runner:runner --chmod=0755 Runner.Listener /home/runner/bin/Runner.Listener

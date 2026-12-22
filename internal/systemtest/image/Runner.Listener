@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stands in for the GitHub runner: it reports its session, then holds its job until SIGUSR1.
+# The delay lets the command that sends the signal return before the container is gone.
+trap 'exit 143' TERM
+trap 'sleep 0.5; exit 0' USR1
+echo "$(date -u '+%Y-%m-%d %H:%M:%SZ'): Listening for Jobs"
+while :; do
+  sleep 0.1
+done

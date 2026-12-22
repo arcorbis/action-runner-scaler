@@ -108,9 +108,9 @@ type Scaler struct {
 	breaker   breaker
 	// desired is the last TotalAssignedJobs seen. scaleMu guards it.
 	desired int
-	// ended counts the runners that held a job and exited since the last TotalAssignedJobs. Their jobs are done, so a
-	// wake between two messages does not start a runner for them.
-	ended atomic.Int64
+	// ended counts the jobs of desired whose runner exited since, so a wake between two messages does not start a
+	// runner for them. countedMu guards it.
+	ended int
 }
 
 // tracked is what the scaler knows of a counted runner.
@@ -120,6 +120,12 @@ type tracked struct {
 	busy bool
 	// stopping is true once Stop succeeded; the runner keeps its place until its exit.
 	stopping bool
+	// completed is true once GitHub reported the job of the runner completed.
+	completed bool
+	// uncounted is true once desired leaves out the job of the runner: GitHub reports a completion, and the count
+	// without its job, before the container exits. It is true for an adopted runner, whose job may have completed
+	// before the session opened. Taking such a job out of desired again would forget a queued one.
+	uncounted bool
 }
 
 // New returns a scaler, or an error naming the field that is missing or invalid.
@@ -175,9 +181,9 @@ func (s *Scaler) Scale(ctx context.Context, message Message) error {
 	}
 	if message.Assigned != nil {
 		s.desired = *message.Assigned
-		s.ended.Store(0)
 	}
 	s.markBusy(message.JobsStarted)
+	s.settle(message)
 	if s.recovering {
 		return nil
 	}
@@ -218,7 +224,33 @@ func (s *Scaler) reconcile(ctx context.Context) error {
 
 // wanted is the last desired count less the jobs that ended since. The caller holds scaleMu.
 func (s *Scaler) wanted() int {
-	return max(0, s.desired-int(s.ended.Load()))
+	s.countedMu.Lock()
+	defer s.countedMu.Unlock()
+	return s.wantedLocked()
+}
+
+// wantedLocked is wanted for a caller that also holds countedMu.
+func (s *Scaler) wantedLocked() int {
+	return max(0, s.desired-s.ended)
+}
+
+// settle records the jobs that the message completes. A new count leaves out every job completed so far and every
+// runner that exited. The caller holds scaleMu.
+func (s *Scaler) settle(message Message) {
+	s.countedMu.Lock()
+	defer s.countedMu.Unlock()
+	for _, job := range message.JobsCompleted {
+		if r, ok := s.counted[job.Runner]; ok {
+			r.completed = true
+		}
+	}
+	if message.Assigned == nil {
+		return
+	}
+	s.ended = 0
+	for _, r := range s.counted {
+		r.uncounted = r.uncounted || r.completed
+	}
 }
 
 // wantRunners reports to the places the number of jobs that wait for a runner of the class. A paused class reports
@@ -254,7 +286,7 @@ func (s *Scaler) stopIdle(ctx context.Context) error {
 	}
 	now := time.Now()
 	s.countedMu.Lock()
-	surplus := s.Running() - s.wanted()
+	surplus := s.Running() - s.wantedLocked()
 	var candidates []idle
 	for name, r := range s.counted {
 		if r.stopping {
@@ -360,10 +392,11 @@ func (zeroes) Read(p []byte) (int, error) {
 // A runner started now is idle until a job starts on it; an adopted one is busy.
 // Each exit is counted with its reason.
 // A runner that exits before it took a job, unless the end of ctx caused the exit, is removed from GitHub.
-// An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit.
+// An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit. What is left
+// of its container is removed.
 // A panic in the exit watcher is written as scaler.panicked and exits the process.
 func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited, online <-chan struct{}, release func(), launched time.Time) {
-	entry := &tracked{started: time.Now(), busy: busy}
+	entry := &tracked{started: time.Now(), busy: busy, uncounted: event == logging.EventRunnerAdopted}
 	s.countedMu.Lock()
 	s.counted[name] = entry
 	s.countedMu.Unlock()
@@ -379,10 +412,10 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 		s.countedMu.Lock()
 		delete(s.counted, name)
 		busy, stopping := entry.busy, entry.stopping
-		s.countedMu.Unlock()
-		if busy {
-			s.ended.Add(1)
+		if busy && !entry.uncounted {
+			s.ended++
 		}
+		s.countedMu.Unlock()
 		cancelled := ctx.Err() != nil
 		// The breaker counts an early exit before the release, which wakes the classes: a pause it starts holds
 		// back the start that the release would allow.
@@ -401,6 +434,10 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 		s.remove(ctx, name)
 		if !stopping {
 			s.earlyExit(ctx, name, early)
+			// Podman can leave the container of a failed start in place.
+			if err := s.config.Runtime.Stop(ctx, name); err != nil {
+				s.logger.Error("runner stop failed", s.runnerAttributes(logging.EventRunnerStopFailed, name, logging.Error(err))...)
+			}
 		}
 	}()
 }
