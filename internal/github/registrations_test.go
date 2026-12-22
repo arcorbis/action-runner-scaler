@@ -11,6 +11,7 @@ import (
 
 	"github.com/arcorbis/action-runner-scaler/internal/github"
 	"github.com/arcorbis/action-runner-scaler/internal/github/githubtest"
+	"github.com/arcorbis/action-runner-scaler/internal/scaler"
 )
 
 const jitSentinel = "sentinel-jit-0f3a9c71"
@@ -99,11 +100,11 @@ func TestRemoveDeletesTheRunnerOfTheNameInItsScaleSet(t *testing.T) {
 	}
 }
 
-func TestRemoveReportsFalseWhenGitHubHoldsNoRunnerOfTheName(t *testing.T) {
+func TestRemoveReportsWhenGitHubHoldsNoRunnerOfTheName(t *testing.T) {
 	runners := &githubtest.Runners{}
 	removed, err := newRegistrations(t, runners).Remove(context.Background(), runnerName)
-	if err != nil || removed {
-		t.Fatalf("Remove = %v, %v, want false and no error", removed, err)
+	if !errors.Is(err, scaler.ErrNotRegistered) || removed {
+		t.Fatalf("Remove = %v, %v, want false and ErrNotRegistered", removed, err)
 	}
 	if got := runners.Removed(); len(got) != 0 {
 		t.Errorf("removed IDs %v, want none", got)

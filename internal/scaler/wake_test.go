@@ -2,6 +2,7 @@ package scaler_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -70,5 +71,67 @@ func TestResumeLogsStopReason(t *testing.T) {
 			t.Fatalf("reason %q", got)
 		}
 		r.logs.CheckAll(t)
+	})
+}
+
+func TestResumeKeepsARunnerThatGitHubReportsBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 2)
+		r.startRunners(t, 2)
+		assigned, idle := r.runnerName(t, 0), r.runnerName(t, 1)
+		r.registrations.Busy = []string{assigned}
+		if err := r.scaler.StopForResume(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.runtime.Stopped(); !slices.Equal(got, []string{idle}) {
+			t.Fatalf("stopped %v, want only [%s]", got, idle)
+		}
+		if got := r.registrations.Removed(); !slices.Contains(got, assigned) {
+			t.Fatalf("Remove calls %v, want a deregistration attempt for %s", got, assigned)
+		}
+	})
+}
+
+func TestResumeStopsAnIdleRunnerThatGitHubNoLongerHolds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.startRunners(t, 1)
+		name := r.runnerName(t, 0)
+		r.registrations.Unregistered = true
+		if err := r.scaler.StopForResume(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.runtime.Stopped(); !slices.Equal(got, []string{name}) {
+			t.Fatalf("stopped %v, want [%s]", got, name)
+		}
+	})
+}
+
+func TestResumeKeepsARunnerWhenTheDeregistrationFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.startRunners(t, 1)
+		r.registrations.RemoveErr = errors.New("api down")
+		if err := r.scaler.StopForResume(context.Background()); err == nil {
+			t.Fatal("StopForResume reported no failure")
+		}
+		if got := r.runtime.Stopped(); len(got) != 0 {
+			t.Fatalf("stopped %v without a deregistration", got)
+		}
+	})
+}
+
+func TestRunnersStoppedAtResumeAreNotEarlyExits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 3)
+		r.startRunners(t, 3)
+		if err := r.scaler.StopForResume(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		r.runtime.ExitAll()
+		synctest.Wait()
+		if got := r.logs.Events("runner.class.paused"); len(got) != 0 {
+			t.Fatalf("class paused after runners stopped at resume:\n%s", r.logs)
+		}
 	})
 }

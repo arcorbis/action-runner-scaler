@@ -2,33 +2,27 @@ package scaler
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 
 	"github.com/arcorbis/action-runner-scaler/internal/logging"
 )
 
-// StopForResume stops idle runners while leaving busy runners to finish.
+// StopForResume retires idle runners while leaving busy runners to finish. An idle runner stops only once GitHub
+// deregistered it or holds no registration of it, since a job can reach it as soon as it reconnects.
 func (s *Scaler) StopForResume(ctx context.Context) error {
 	s.scaleMu.Lock()
 	defer s.scaleMu.Unlock()
 	s.recovering = true
-	s.countedMu.Lock()
-	defer s.countedMu.Unlock()
-	var failures []error
-	for name, r := range s.counted {
-		if r.busy || r.stopping {
-			continue
+	var failed int
+	for _, name := range s.idleNames() {
+		if _, err := s.retire(ctx, name, logging.StopReasonHostResumed, true); err != nil {
+			failed++
 		}
-		if err := s.config.Runtime.Stop(ctx, name); err != nil {
-			failures = append(failures, fmt.Errorf("stop idle runner %s after wake: %w", name, err))
-			continue
-		}
-		r.stopping = true
-		s.logger.Info("runner stopped", s.runnerAttributes(logging.EventRunnerStopped, name, slog.String(logging.AttributeStopReason, logging.StopReasonHostResumed))...)
 	}
-	return errors.Join(failures...)
+	if failed > 0 {
+		return fmt.Errorf("%d idle runners not stopped after wake", failed)
+	}
+	return nil
 }
 
 // EndRecovery allows fresh runners and reconciles the last desired count.

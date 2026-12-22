@@ -26,9 +26,13 @@ type Jobs interface {
 type Registrations interface {
 	// JITConfig returns the encoded just-in-time configuration of the runner name, or an empty string when the service issued none.
 	JITConfig(ctx context.Context, name string) (string, error)
-	// Remove reports whether GitHub deregistered the runner. Busy or missing runners return false.
+	// Remove reports whether GitHub deregistered the runner. A busy runner returns false.
+	// A runner that GitHub does not hold returns false and ErrNotRegistered.
 	Remove(ctx context.Context, name string) (bool, error)
 }
+
+// ErrNotRegistered reports a runner that GitHub does not hold: no job can reach it.
+var ErrNotRegistered = errors.New("runner not registered")
 
 // Repairer repairs the container runtime of a paused class.
 type Repairer interface {
@@ -348,6 +352,9 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 // and does not stop the class.
 func (s *Scaler) remove(ctx context.Context, name string) bool {
 	removed, err := s.config.Registrations.Remove(ctx, name)
+	if errors.Is(err, ErrNotRegistered) {
+		return false
+	}
 	if err != nil {
 		s.logger.Error("runner not removed", s.runnerAttributes(logging.EventRunnerRemoveFailed, name, logging.Error(err))...)
 		s.metrics.RegistrationError(err)
@@ -411,7 +418,7 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 	}
 	surplus := len(candidates) - free
 	for i := len(candidates) - 1; i >= 0 && surplus > 0 && ctx.Err() == nil; i-- {
-		if s.retire(ctx, candidates[i], "surplus") {
+		if stopped, _ := s.retire(ctx, candidates[i], logging.StopReasonSurplus, false); stopped {
 			s.metrics.RunnerExited(class, "surplus")
 			candidates[i] = ""
 			surplus--

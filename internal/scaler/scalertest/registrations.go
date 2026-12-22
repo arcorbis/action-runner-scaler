@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 	"sync"
+
+	"github.com/arcorbis/action-runner-scaler/internal/scaler"
 )
 
 // Registrations issues JIT as the configuration of every runner, and records each name issued and each name removed.
@@ -15,6 +17,8 @@ type Registrations struct {
 	// RemoveErr, when set, fails every Remove call. Unregistered makes Remove report that GitHub holds no such runner.
 	RemoveErr    error
 	Unregistered bool
+	// Busy names the runners whose removal GitHub refuses because they run a job.
+	Busy []string
 
 	mu      sync.Mutex
 	names   []string
@@ -32,7 +36,7 @@ func (f *Registrations) JITConfig(_ context.Context, name string) (string, error
 	return f.JIT, nil
 }
 
-// Remove records the runner name, then answers as RemoveErr and Unregistered state.
+// Remove records the runner name, then answers as RemoveErr, Unregistered and Busy state.
 func (f *Registrations) Remove(_ context.Context, name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -40,7 +44,10 @@ func (f *Registrations) Remove(_ context.Context, name string) (bool, error) {
 	if f.RemoveErr != nil {
 		return false, f.RemoveErr
 	}
-	return !f.Unregistered, nil
+	if f.Unregistered {
+		return false, scaler.ErrNotRegistered
+	}
+	return !slices.Contains(f.Busy, name), nil
 }
 
 // Names returns the runner name of each JITConfig call, in order.

@@ -46,8 +46,10 @@ const (
 
 // The values of runner.stop.reason.
 const (
+	StopReasonHandover    = "handover"
 	StopReasonHostResumed = "host_resumed"
 	StopReasonIdle        = "idle"
+	StopReasonSurplus     = "surplus"
 )
 
 // The values of runner.repair.step.

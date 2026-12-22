@@ -310,6 +310,10 @@ func serve(ctx context.Context, logger *slog.Logger, backends []backend, serveOn
 	return first
 }
 
+// retireBudget bounds the retirement of the idle runners of a class at shutdown. It runs after the session close
+// (5 seconds at most) and stays within the 20 seconds launchd waits for an agent to exit.
+const retireBudget = 12 * time.Second
+
 // serveClass runs the listener of one class. Its session closes after the listener returned, with a context that outlives the cancel.
 // registry is nil without a metrics object.
 func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, logger *slog.Logger, registry *metrics.Registry, rec *recovery) error {
@@ -330,7 +334,10 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 			return
 		}
 		if scale != nil && ctx.Err() != nil {
-			scale.RetireIdle(shutdown)
+			// The retirement has a budget of its own: a slow session close does not leave an idle runner deregistered but running.
+			retire, cancel := context.WithTimeout(context.WithoutCancel(ctx), retireBudget)
+			defer cancel()
+			scale.RetireIdle(retire)
 		}
 	}()
 	maximum := b.maximum

@@ -48,7 +48,8 @@ func (r *Registrations) JITConfig(ctx context.Context, name string) (string, err
 	return config.EncodedJITConfig, nil
 }
 
-// Remove reports whether GitHub deregistered the runner. A missing or busy runner returns false.
+// Remove reports whether GitHub deregistered the runner. A busy runner returns false; a missing runner returns false and
+// scaler.ErrNotRegistered.
 // A runner from another scale set is an error.
 func (r *Registrations) Remove(ctx context.Context, name string) (bool, error) {
 	found, err := r.runners.GetRunnerByName(ctx, name)
@@ -56,7 +57,7 @@ func (r *Registrations) Remove(ctx context.Context, name string) (bool, error) {
 		return false, fmt.Errorf("find the runner: %w", err)
 	}
 	if found == nil {
-		return false, nil
+		return false, scaler.ErrNotRegistered
 	}
 	if found.RunnerScaleSetID != r.scaleSetID {
 		return false, fmt.Errorf("the runner belongs to scale set %d, not %d", found.RunnerScaleSetID, r.scaleSetID)
