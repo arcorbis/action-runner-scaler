@@ -36,7 +36,8 @@ func (c *counter) TartError(error) {
 }
 
 // superviseScripts writes a tart and an ssh script into a new home directory, where a file named clone stands for
-// the VM, and returns a runtime that runs them. ssh ends with sshExit; a deletion fails when deleteFails is set.
+// the VM, and returns a runtime that runs them. ssh ends with 6 when it holds file descriptor 3, the ready pipe of the
+// supervisor, and with sshExit otherwise. A deletion fails when deleteFails is set.
 func superviseScripts(t *testing.T, sshExit int, deleteFails bool) (*tart.Runtime, tart.System) {
 	t.Helper()
 	home := t.TempDir()
@@ -56,7 +57,7 @@ list)
 delete) ` + deletion + ` ;;
 esac
 `,
-		"ssh": fmt.Sprintf("#!/bin/sh\nIFS= read -r jit\nexit %d\n", sshExit),
+		"ssh": fmt.Sprintf("#!/bin/sh\nIFS= read -r jit\nif { true >&3; } 2>/dev/null; then exit 6; fi\nexit %d\n", sshExit),
 	}
 	for path, script := range scripts {
 		if err := os.WriteFile(filepath.Join(home, path), []byte(script), 0o700); err != nil {

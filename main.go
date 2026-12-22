@@ -23,7 +23,7 @@ func main() {
 			os.Exit(1)
 		}
 		logger := slog.New(logging.NewHandler(os.Stderr, resource, nil))
-		os.Exit(tart.Supervise(os.Stdin, os.NewFile(3, "ready"), logger))
+		os.Exit(tart.Supervise(os.Stdin, tart.ReadyPipe(), logger))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

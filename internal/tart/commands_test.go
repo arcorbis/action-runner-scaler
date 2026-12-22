@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 			if syscall.Getpgrp() != os.Getpid() {
 				os.Exit(89)
 			}
-			os.Exit(tart.Supervise(os.Stdin, os.NewFile(3, "ready"), slog.New(slog.NewJSONHandler(os.Stderr, nil))))
+			os.Exit(tart.Supervise(os.Stdin, tart.ReadyPipe(), slog.New(slog.NewJSONHandler(os.Stderr, nil))))
 		case "fake-tart-starter":
 			os.Exit(startFakeRunner())
 		}

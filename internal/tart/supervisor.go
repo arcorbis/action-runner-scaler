@@ -100,6 +100,13 @@ func awaitSupervisor(read *os.File) error {
 	return read.SetReadDeadline(time.Time{})
 }
 
+// ReadyPipe returns the pipe on which the supervisor reports to its parent: file descriptor 3. It is closed on exec,
+// so that the programs that the supervisor starts do not hold it open.
+func ReadyPipe() *os.File {
+	syscall.CloseOnExec(3)
+	return os.NewFile(3, "ready")
+}
+
 // Supervise holds the SSH process and removes its VM after the runner exits.
 // Reports on ready contain fixed bytes. They can be lost when the scaler restarts.
 func Supervise(input io.Reader, ready io.Writer, logger *slog.Logger) int {
