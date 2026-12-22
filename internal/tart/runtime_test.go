@@ -490,3 +490,130 @@ func TestRunSignalsOnlineFromSSHOutput(t *testing.T) {
 		}
 	})
 }
+
+func TestWaitRemovesAVMThatTheFirstListShowsStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.commands.AddStoppedVM(name)
+		gone, err := r.runtime.Wait(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !isClosed(gone) {
+			t.Fatal("Wait is open on a stopped VM")
+		}
+		if vms := r.commands.VMs(); len(vms) != 0 {
+			t.Errorf("VMs %q left after the wait", vms)
+		}
+		removed := r.logs.Events(logging.EventRunnerVMOrphanRemoved)
+		if len(removed) != 1 || removed[0].Level != slog.LevelWarn || removed[0].Attributes["runner.id"].String() != "0a1b2c3d" {
+			t.Fatalf("runner.vm.orphan.removed records = %v, want one at WARN with the runner ID", removed)
+		}
+		r.logs.CheckAll(t, host)
+	})
+}
+
+func TestWaitRemovesAVMThatTwoListsInARowShowStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.commands.AddVM(name)
+		gone, err := r.runtime.Wait(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.commands.StopVM(name)
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		if isClosed(gone) || len(r.commands.VMs()) != 1 {
+			t.Fatal("Wait removed the VM after a single list that shows it stopped")
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if !isClosed(gone) {
+			t.Fatal("Wait is open after two lists that show the VM stopped")
+		}
+		if vms := r.commands.VMs(); len(vms) != 0 {
+			t.Errorf("VMs %q left after the wait", vms)
+		}
+		if n := len(r.logs.Events(logging.EventRunnerVMOrphanRemoved)); n != 1 {
+			t.Errorf("%d runner.vm.orphan.removed records, want 1: %s", n, r.logs)
+		}
+	})
+}
+
+func TestWaitEndsOnAStoppedVMWhoseRemovalFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.commands.AddStoppedVM(name)
+		r.commands.Errs[deletion] = errors.New("invented deletion failure")
+		gone, err := r.runtime.Wait(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !isClosed(gone) {
+			t.Fatal("Wait is open on a stopped VM whose removal failed")
+		}
+		failed := r.logs.Events(logging.EventRunnerVMRemoveFailed)
+		if len(failed) != 1 || failed[0].Level != slog.LevelError || failed[0].Attributes["runner.id"].String() != "0a1b2c3d" {
+			t.Fatalf("runner.vm.remove.failed records = %v, want one at ERROR with the runner ID", failed)
+		}
+		if n := len(r.logs.Events(logging.EventRunnerVMOrphanRemoved)); n != 0 {
+			t.Errorf("%d runner.vm.orphan.removed records after a failed removal, want 0", n)
+		}
+		r.logs.CheckAll(t, "invented deletion failure", host)
+	})
+}
+
+// listedAs answers every list with a fixed output and runs every other call on the fake.
+type listedAs struct {
+	*tarttest.Commands
+	output string
+}
+
+func (l listedAs) Output(ctx context.Context, path string, arguments ...string) (string, error) {
+	if arguments[0] == "list" {
+		return l.output, nil
+	}
+	return l.Commands.Output(ctx, path, arguments...)
+}
+
+func TestWaitReadsTheStateOfTheVM(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		fields  string
+		removed bool
+	}{
+		{"state stopped", `"State":"stopped","Running":true`, true},
+		{"state running", `"State":"running","Running":false`, false},
+		{"state suspended", `"State":"suspended","Running":false`, false},
+		{"no state, not running", `"Running":false`, true},
+		{"no state, running", `"Running":true`, false},
+		{"neither field", ``, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fields := c.fields
+				if fields != "" {
+					fields = "," + fields
+				}
+				commands := listedAs{&tarttest.Commands{Image: image, Errs: map[string]error{}},
+					`[{"Name":"` + name + `","Source":"local"` + fields + `}]`}
+				runtime, err := tart.New(validConfig(commands))
+				if err != nil {
+					t.Fatal(err)
+				}
+				gone, err := runtime.Wait(t.Context(), name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if isClosed(gone) != c.removed || slices.Contains(commands.Calls(), deletion) != c.removed {
+					t.Errorf("closed %t with calls %q, want a removal: %t", isClosed(gone), commands.Calls(), c.removed)
+				}
+			})
+		})
+	}
+}

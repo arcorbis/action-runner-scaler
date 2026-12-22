@@ -4,7 +4,7 @@ A Go program that listens to GitHub for waiting jobs and starts one ephemeral ru
 
 Podman starts `/home/runner/bin/Runner.Listener run`. The runner reads its JIT configuration from `ACTIONS_RUNNER_INPUT_JITCONFIG`. The container root is writable so the runner can write its JIT files into `/home/runner`.
 
-A host whose configuration has a `macos` object also serves the scale set `<host>-macos`. Each of its runners runs in a VM that tart clones from `macos.image`, boots and deletes once the runner exits. The runner starts over SSH and reads its JIT configuration from standard input. tart and ssh run with `HOME` alone in their environment, since tart keeps its VMs under the home directory. A VM does not keep the Podman machine up, and a pause of the `macos` class repairs nothing.
+A host whose configuration has a `macos` object also serves the scale set `<host>-macos`. Each of its runners runs in a VM that tart clones from `macos.image`, boots and deletes once the runner exits. The runner starts over SSH and reads its JIT configuration from standard input. tart and ssh run with `HOME` alone in their environment, since tart keeps its VMs under the home directory. A VM does not keep the Podman machine up, and a pause of the `macos` class repairs nothing. At start, the scaler adopts each VM of the class and counts it busy until tart no longer lists it. An adopted VM that tart lists as stopped holds no runner, as after a restart of the host or a failed removal: the scaler deletes it at once, frees its place and logs `runner.vm.orphan.removed`. An adopted VM that stops later is deleted the same way once two lists in a row show it stopped.
 
 [Architecture](docs/architecture.md): the runtime, the life of a job and the packages.
 
@@ -186,6 +186,7 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code`, `runner.exit.cause` on WARN |
 | `runner.container.resources` | INFO | `runner.id`, `runner.class`, sample count and duration, memory minimum, peak, mean and limit in bytes, observed OOM kills, CPU time and throttled time in seconds, and minimum, maximum and mean CPU usage in cores |
 | `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session, `runner.exit.cause` on WARN |
+| `runner.vm.orphan.removed` | WARN | `runner.id`; written when an adopted VM that tart lists as stopped was deleted |
 | `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
 | `runner.exited` | INFO | `runner.id`, `runner.class`, `runner.duration`, `runner.busy` |
 | `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `handover`, `surplus`, `host_resumed`), `runner.idle.duration` (idle only) |

@@ -23,6 +23,7 @@ const (
 	EventContainerResources     = "runner.container.resources"
 	EventRunnerVMExited         = "runner.vm.exited"
 	EventRunnerVMRemoveFailed   = "runner.vm.remove.failed"
+	EventRunnerVMOrphanRemoved  = "runner.vm.orphan.removed"
 	EventRunnerExited           = "runner.exited"
 	EventRunnerStopFailed       = "runner.stop.failed"
 	EventRunnerStopped          = "runner.stopped"

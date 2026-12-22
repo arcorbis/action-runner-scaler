@@ -37,7 +37,7 @@ type Config struct {
 
 // Runtime runs one runner per disposable macOS VM. It implements runner.Runtime for the macos class.
 type Runtime struct {
-	// Logger receives one record per runner end and per failed removal. Nil discards them.
+	// Logger receives one record per runner end, per removal of a stopped VM and per failed removal. Nil discards them.
 	Logger *slog.Logger
 	// Metrics counts each non-zero end of a session and each failed removal. Nil counts nothing.
 	Metrics Recorder
@@ -47,8 +47,19 @@ type Runtime struct {
 
 // vm is one VM or image of `tart list --format json`.
 type vm struct {
-	Name   string `json:"Name"`
-	Source string `json:"Source"`
+	Name    string `json:"Name"`
+	Source  string `json:"Source"`
+	State   string `json:"State"`
+	Running *bool  `json:"Running"`
+}
+
+// stopped reports a VM that tart lists as stopped. State decides when present, then Running. A VM listed with
+// neither field is taken as running, so that a list from another version of tart never removes a running VM.
+func (v vm) stopped() bool {
+	if v.State != "" {
+		return v.State == "stopped"
+	}
+	return v.Running != nil && !*v.Running
 }
 
 // New returns a runtime, or an error naming the first field of config that is missing or invalid.
@@ -217,9 +228,11 @@ func (r *Runtime) Stop(ctx context.Context, name string) error {
 }
 
 // Wait returns a channel that is closed once no VM of that name is listed, or once ctx ends.
-// A failed list is retried at the next poll.
+// A failed list is retried at the next poll. A VM that the first list shows stopped, or that two successful lists in
+// a row show stopped, holds no runner: Wait deletes it and closes the channel, even when the deletion fails.
 func (r *Runtime) Wait(ctx context.Context, name string) (<-chan struct{}, error) {
-	if _, err := r.list(ctx); err != nil {
+	vms, err := r.list(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("wait for vm %s: %w", name, err)
 	}
 	gone := make(chan struct{})
@@ -227,19 +240,43 @@ func (r *Runtime) Wait(ctx context.Context, name string) (<-chan struct{}, error
 		defer close(gone)
 		ticker := time.NewTicker(pollInterval)
 		defer ticker.Stop()
+		stoppedBefore := true
 		for {
-			vms, err := r.list(ctx)
-			if err == nil && !slices.ContainsFunc(vms, func(v vm) bool { return v.Source == "local" && v.Name == name }) {
-				return
+			if err == nil {
+				index := slices.IndexFunc(vms, func(v vm) bool { return v.Source == "local" && v.Name == name })
+				if index < 0 {
+					return
+				}
+				stopped := vms[index].stopped()
+				if stopped && stoppedBefore {
+					r.removeStopped(ctx, name)
+					return
+				}
+				stoppedBefore = stopped
 			}
 			select {
 			case <-ticker.C:
 			case <-ctx.Done():
 				return
 			}
+			vms, err = r.list(ctx)
 		}
 	}()
 	return gone, nil
+}
+
+// removeStopped deletes a stopped VM that no supervisor holds, and logs the removal or its failure.
+func (r *Runtime) removeStopped(ctx context.Context, name string) {
+	removeCtx, cancel := context.WithTimeout(ctx, removeTimeout)
+	defer cancel()
+	if err := r.Stop(removeCtx, name); err != nil {
+		r.logger().Error("runner vm not removed", logging.Event(logging.EventRunnerVMRemoveFailed),
+			slog.String(logging.AttributeRunnerID, runner.ID(name)), logging.Error(err))
+		r.metrics().TartError(err)
+		return
+	}
+	r.logger().Warn("stopped runner vm removed", logging.Event(logging.EventRunnerVMOrphanRemoved),
+		slog.String(logging.AttributeRunnerID, runner.ID(name)))
 }
 
 // List returns the names of the VMs of the class that the scaler named. The class must be macos.
