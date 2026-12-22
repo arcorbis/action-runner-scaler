@@ -1100,10 +1100,13 @@ func TestAPanicInTheRunWritesScalerPanickedAndExitsWithTwo(t *testing.T) {
 	checkPanicked(t, loggingtest.RunChild(t), "cli_test.TestAPanicInTheRunWritesScalerPanickedAndExitsWithTwo.func1()")
 }
 
-// fakeTartScript lists one VM of the macos class whose suffix is the last element of HOME, then the value of
-// CANARY_VARIABLE or none. It uses shell built-ins only, so that it runs without PATH.
+// fakeTartScript lists a managed VM only with the expected environment.
 const fakeTartScript = `#!/bin/sh
-printf '[{"Name":"canary-host-macos-%s-%s"}]' "${HOME##*/}" "${CANARY_VARIABLE:-none}"
+if [ "${HOME##*/}" = canaryhome ] && [ -z "${CANARY_VARIABLE-}" ]; then
+  printf '[{"Name":"canary-host-macos-1234abcd","Source":"local"}]'
+else
+  printf '[]'
+fi
 `
 
 func TestTheDefaultTartRunsItsProgramsWithTheHomeDirectoryAlone(t *testing.T) {
@@ -1130,7 +1133,7 @@ func TestTheDefaultTartRunsItsProgramsWithTheHomeDirectoryAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if want := []string{"canary-host-macos-canaryhome-none"}; !slices.Equal(names, want) {
+	if want := []string{"canary-host-macos-1234abcd"}; !slices.Equal(names, want) {
 		t.Errorf("List = %q, want %q: tart runs with HOME and nothing else", names, want)
 	}
 }
@@ -1152,7 +1155,7 @@ func TestArguments(t *testing.T) {
 		want string
 	}{
 		{"none", nil, "command"},
-		{"unknown", []string{"stop"}, `"stop"`},
+		{"unknown", []string{"unknown"}, `"unknown"`},
 		{"run without config", []string{"run"}, "--config"},
 		{"run with a stray argument", []string{"run", "--config", "/x", "extra"}, "extra"},
 		{"run with an unknown flag", []string{"run", "--other"}, "other"},
@@ -1169,6 +1172,68 @@ func TestArguments(t *testing.T) {
 			if h.jwtNew.Load() != 0 || h.readCalls.Load() != 0 {
 				t.Error("a dependency ran")
 			}
+		})
+	}
+}
+
+type handoverClient struct {
+	*fakeClient
+	testing *testing.T
+}
+
+func (c handoverClient) RemoveRunner(ctx context.Context, id int64) error {
+	if c.closes.Load() != 1 || ctx.Err() != nil {
+		c.testing.Error("deregistration must follow session close and use a live context")
+	}
+	return c.fakeClient.RemoveRunner(ctx, id)
+}
+
+func TestHandoverStopsOnlyAfterSessionCloseAndDeregistration(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		closeErr, removeErr  error
+		wantRemove, wantStop bool
+	}{
+		{name: "idle", wantRemove: true, wantStop: true},
+		{name: "job assigned since last poll", removeErr: scaleset.JobStillRunningError, wantRemove: true},
+		{name: "session close failed", closeErr: errors.New("close failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness()
+				t.Cleanup(h.podman.ExitAll)
+				h.client.closeError = tc.closeErr
+				h.client.RemoveErr = tc.removeErr
+				h.deps.NewClientWithJWTProvider = func(scaleset.ClientWithJWTProviderConfig, scaleset.JWTProvider) (github.Client, error) {
+					return handoverClient{h.client, t}, nil
+				}
+				h.behaviour[11] = func(ctx context.Context, scaler listener.Scaler) error {
+					msg := &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1}}
+					if err := scaler.Scale(ctx, msg); err != nil {
+						return err
+					}
+					name := h.podman.Requests()[0].Name
+					h.client.Found = &scaleset.RunnerReference{ID: 41, Name: name, RunnerScaleSetID: 11}
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1}, "")
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{}) }()
+				synctest.Wait()
+				cancel()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if got := h.client.Removed(); (len(got) == 1) != tc.wantRemove {
+					t.Errorf("deregistration calls = %v, want call %t", got, tc.wantRemove)
+				}
+				if got := h.podman.Stopped(); (len(got) == 1) != tc.wantStop {
+					t.Errorf("stop calls = %v, want stop %t", got, tc.wantStop)
+				}
+			})
 		})
 	}
 }

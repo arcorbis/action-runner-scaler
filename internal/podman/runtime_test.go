@@ -2,15 +2,19 @@ package podman_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
@@ -257,7 +261,7 @@ func TestRunIsNotBoundToItsContext(t *testing.T) {
 
 func TestRunLogsANonZeroExitCodeAtWarnWithTheRunnerID(t *testing.T) {
 	r := newRig(t)
-	r.runtime = withEnvironment(t, r, podmantest.Exit+"=127")
+	r.runtime = withEnvironment(t, r, podmantest.Exit+"=127", podmantest.Stderr+"=connection refused "+sentinel)
 	exited, err := r.runtime.Run(context.Background(), runRequest(t))
 	if err != nil {
 		t.Fatal(err)
@@ -270,6 +274,9 @@ func TestRunLogsANonZeroExitCodeAtWarnWithTheRunnerID(t *testing.T) {
 	}
 	if got := record.Attributes["process.exit.code"].Any(); got != int64(127) {
 		t.Errorf("process.exit.code = %v, want 127", got)
+	}
+	if got := record.Attributes["runner.exit.cause"].String(); got != "connection_refused" {
+		t.Errorf("runner.exit.cause = %q, want connection_refused", got)
 	}
 	if got := record.Attributes["runner.id"].String(); got != "abcdef012345" {
 		t.Errorf("runner.id = %q, want the suffix of the name", got)
@@ -479,6 +486,29 @@ func TestStopFailureNamesTheContainer(t *testing.T) {
 	}
 }
 
+func TestStopRetriesAStaleContainerByFullID(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	binary := filepath.Join(t.TempDir(), "podman")
+	script := `#!/bin/sh
+case "$*" in
+  'rm --force --ignore -- ` + testRunner + `') exit 125 ;;
+  'ps --all --no-trunc --filter name=^` + testRunner + `$ --format {{.ID}}') printf '%s\n' '` + id + `' ;;
+  'rm --force --ignore -- ` + id + `') exit 0 ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := podman.New(binary, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Stop(t.Context(), testRunner); err != nil {
+		t.Fatalf("Stop did not retry with the full container ID: %v", err)
+	}
+}
+
 func TestWaitWatchesTheContainerWithExactArguments(t *testing.T) {
 	r := newRig(t)
 	r.runtime = withEnvironment(t, r, r.gated()...)
@@ -625,6 +655,52 @@ func TestOutputFailureCarriesTheErrorOutput(t *testing.T) {
 	}
 }
 
+func TestOutputFailureNamesTheCommandAndTheCauseOfItsErrorOutput(t *testing.T) {
+	stderr := "Cannot connect to Podman on canary-host: dial tcp 10.73.17.10:22: connect: connection refused"
+	r := newRig(t, podmantest.Exit+"=125", podmantest.Stderr+"="+stderr)
+	_, err := r.runtime.Output(context.Background(), "machine", "start", "canary-vm")
+	var command *logging.CommandError
+	if !errors.As(err, &command) {
+		t.Fatalf("error %v is not a command error", err)
+	}
+	r.logs.Logger().Error("podman machine start failed", logging.Error(err))
+	got := r.logs.Records()[0].Attributes
+	if want := "podman machine start: exit status 125: connection_refused"; got["exception.message"].String() != want {
+		t.Errorf("exception.message = %v, want %q", got["exception.message"], want)
+	}
+	for key, value := range got {
+		for _, text := range []string{"canary-vm", "canary-host", "10.73.17.10"} {
+			if strings.Contains(value.String(), text) {
+				t.Errorf("attribute %s holds %q", key, text)
+			}
+		}
+	}
+	if !strings.Contains(err.Error(), stderr) {
+		t.Errorf("error %q lacks the error output", err)
+	}
+}
+
+func TestOutputFailureNamesOnlyTheFixedWordsOfTheCommand(t *testing.T) {
+	r := newRig(t, podmantest.Exit+"=1")
+	for arguments, want := range map[string]string{
+		"ps --all --filter label=canary --format {{.Names}}": "podman ps",
+		"exec -- canary-runner /bin/cat /sys/fs/cgroup/x":    "podman exec",
+		"system check --repair":                              "podman system check",
+		"pull registry.invalid/canary:1":                     "podman pull",
+		"machine ssh canary-vm date":                         "podman machine ssh",
+		"rm --force --ignore -- canary-runner":               "podman rm",
+	} {
+		_, err := r.runtime.Output(context.Background(), strings.Fields(arguments)...)
+		var command *logging.CommandError
+		if !errors.As(err, &command) {
+			t.Fatalf("error %v of %q is not a command error", err, arguments)
+		}
+		if got := command.SafeMessage(); got != want {
+			t.Errorf("SafeMessage of %q = %q, want %q", arguments, got, want)
+		}
+	}
+}
+
 func TestOutputUsesTheBaseEnvironmentOnly(t *testing.T) {
 	t.Setenv("ACTION_RUNNER_SCALER_TEST_LEAK", "leak-0f3a9c71")
 	r := newRig(t)
@@ -662,4 +738,115 @@ func withEnvironment(t *testing.T, r *rig, extra ...string) *podman.Runtime {
 	}
 	runtime.Logger = r.runtime.Logger
 	return runtime
+}
+
+func TestRunReportsWhenTheMachineStoppedWithoutAnExitCode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "podman")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\ncase \"$1\" in\nrun) kill -KILL $$ ;;\nmachine) echo stopped ;;\nesac\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := &rig{logs: loggingtest.New()}
+	var err error
+	r.runtime, err = podman.New(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.runtime.MachineName = "test-machine"
+	r.runtime.Logger = r.logs.Logger()
+	exited, err := r.runtime.Run(context.Background(), runRequest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitClosed(t, exited)
+	record := r.containerExit(t)
+	if code := record.Attributes["process.exit.code"].Int64(); code != -1 {
+		t.Errorf("process.exit.code = %d, want -1", code)
+	}
+	if cause := record.Attributes["runner.exit.cause"].String(); cause != "machine_stopped" {
+		t.Errorf("runner.exit.cause = %q, want machine_stopped", cause)
+	}
+}
+
+func TestRunSignalsOnlineFromRunnerOutput(t *testing.T) {
+	r := newRig(t, podmantest.Stdout+"=2026-01-02 15:04:05Z: Listening for Jobs\n")
+	request := runRequest(t)
+	online := make(chan struct{})
+	request.Online = func() { close(online) }
+	exited, err := r.runtime.Run(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitClosed(t, exited)
+	select {
+	case <-online:
+	default:
+		t.Fatal("runner output did not signal readiness")
+	}
+}
+
+func TestMachineStartUsesItsOwnProcessGroupOnDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd behavior applies to Darwin")
+	}
+	path := filepath.Join(t.TempDir(), "podman")
+	program := "#!/bin/sh\npgid=$(/bin/ps -o pgid= -p $$) || exit 1\necho $$ $pgid\n"
+	if err := os.WriteFile(path, []byte(program), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	podmanRuntime, err := podman.New(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := podmanRuntime.Output(t.Context(), "machine", "start", testMachine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidAndGroup := strings.Fields(output)
+	if len(pidAndGroup) != 2 {
+		t.Fatalf("wanted a PID and PGID, got %q", output)
+	}
+	pid, err := strconv.Atoi(pidAndGroup[0])
+	if err != nil || pid <= 1 || pidAndGroup[0] != pidAndGroup[1] {
+		t.Errorf("machine start PID and PGID = %q, want the same valid PID", output)
+	}
+}
+
+func TestMachineStartCancellationLetsPodmanCleanUp(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("applies to the macOS machine process")
+	}
+	dir := t.TempDir()
+	program := filepath.Join(dir, "podman")
+	script := "#!/bin/sh\ntrap 'touch \"$STATE/cleaned\"; exit 0' TERM\ntouch \"$STATE/ready\"\nwhile :; do /bin/sleep 0.05; done\n"
+	if err := os.WriteFile(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := podman.New(program, []string{"STATE=" + dir, "PATH=/usr/bin:/bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Output(ctx, "machine", "start", testMachine)
+		done <- err
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("fake machine start did not set up its cleanup handler")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("start error = %v, want cancellation", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cleaned")); err != nil {
+		t.Fatalf("Podman cleanup did not run: %v", err)
+	}
 }

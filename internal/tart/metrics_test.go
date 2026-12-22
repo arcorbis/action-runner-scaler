@@ -57,7 +57,26 @@ func TestAFailedRemovalCountsATartError(t *testing.T) {
 		compare(t, registry, `
 # HELP cicd_system_errors_total Failures of a component of the scaler, by component and by the Go type of the error.
 # TYPE cicd_system_errors_total counter
-cicd_system_errors_total{cicd_system_component="tart",error_type="*fmt.wrapError"} 1
+cicd_system_errors_total{cicd_system_component="tart",error_type="*errors.errorString"} 1
+`, "cicd_system_errors_total")
+	})
+}
+
+func TestAFailedRemovalOfAStoppedVMCountsATartError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		registry := metrics.New(metrics.Config{})
+		r := newRig(t)
+		r.runtime.Metrics = registry
+		r.commands.AddStoppedVM(name)
+		r.commands.Errs[deletion] = errors.New("invented deletion failure")
+		if _, err := r.runtime.Wait(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		compare(t, registry, `
+# HELP cicd_system_errors_total Failures of a component of the scaler, by component and by the Go type of the error.
+# TYPE cicd_system_errors_total counter
+cicd_system_errors_total{cicd_system_component="tart",error_type="*errors.errorString"} 1
 `, "cicd_system_errors_total")
 	})
 }

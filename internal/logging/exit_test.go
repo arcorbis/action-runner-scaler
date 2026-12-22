@@ -1,0 +1,35 @@
+package logging_test
+
+import (
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
+)
+
+func TestRunnerExitCauseFromTheOutputTail(t *testing.T) {
+	for _, test := range []struct {
+		output string
+		want   logging.ExitCause
+	}{
+		{"Connection REFUSED", logging.ExitConnectionRefused},
+		{"token not yet valid", logging.ExitClockSkew},
+		{"network is unreachable", logging.ExitNetwork},
+		{"registration token has expired", logging.ExitRegistrationExpired},
+		{"unrecognized failure", logging.ExitUnknown},
+		{"connection refused" + strings.Repeat("x", 4096), logging.ExitUnknown},
+		{strings.Repeat("x", 4096) + "connection refused", logging.ExitConnectionRefused},
+	} {
+		var output logging.ExitOutput
+		half := len(test.output) / 2
+		_, _ = io.WriteString(&output, test.output[:half])
+		_, _ = io.WriteString(&output, test.output[half:])
+		if got := output.Cause(); got != test.want {
+			t.Errorf("cause = %q, want %q", got, test.want)
+		}
+		if got := output.Cause(); got != logging.ExitUnknown {
+			t.Errorf("cause after clearing the output = %q, want unknown", got)
+		}
+	}
+}

@@ -175,20 +175,19 @@ func TestAnIdleStoppedRunnerExitsAsIdle(t *testing.T) {
 	})
 }
 
-func TestTheSurplusOfAnAdoptionIsCountedAsSurplus(t *testing.T) {
+func TestAdoptingOverTheLimitOnlyCountsActualExits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, registry := metricsRig(t, 1)
+		r.registrations.Unregistered = true
 		r.runtime.Leftovers = []string{leftoverA, leftoverB, leftoverC}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		compare(t, registry, exitsHelp+`runner_scaler_runner_exits_total{reason="surplus",runner_class="small"} 2
-`, "runner_scaler_runner_exits_total")
+		compare(t, registry, "", "runner_scaler_runner_exits_total")
 		r.runtime.ExitAll()
 		synctest.Wait()
-		compare(t, registry, exitsHelp+`runner_scaler_runner_exits_total{reason="job",runner_class="small"} 1
-runner_scaler_runner_exits_total{reason="surplus",runner_class="small"} 2
+		compare(t, registry, exitsHelp+`runner_scaler_runner_exits_total{reason="job",runner_class="small"} 3
 `, "runner_scaler_runner_exits_total")
 	})
 }

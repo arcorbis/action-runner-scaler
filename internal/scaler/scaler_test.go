@@ -727,50 +727,37 @@ func TestAnAdoptedRunnerTakesTheShareOfAStartedOne(t *testing.T) {
 	})
 }
 
-func TestTheSurplusBeyondThePlacesIsStopped(t *testing.T) {
+func TestAdoptedRunnersOverTheLimitKeepTheirPlacesUntilExit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t, 2)
-		r.runtime.Leftovers = []string{leftoverA, leftoverB, leftoverC}
-		if err := r.scaler.Adopt(context.Background()); err != nil {
+		r := newRig(t, 1)
+		r.registrations.Unregistered = true
+		ctx := context.Background()
+		r.runtime.Leftovers = []string{leftoverA, leftoverB}
+		if err := r.scaler.Adopt(ctx); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-
 		if got := r.scaler.Running(); got != 2 {
 			t.Fatalf("Running = %d, want 2", got)
 		}
-		if got := r.free(t); got != 0 {
-			t.Fatalf("Free = %d, want 0", got)
+		if got := r.runtime.Stopped(); len(got) != 0 {
+			t.Fatalf("stopped potentially busy runners: %v", got)
 		}
-		if got := r.runtime.Stopped(); !slices.Equal(got, []string{leftoverC}) {
-			t.Fatalf("Stop calls = %v, want [%s]", got, leftoverC)
-		}
-		if got := r.runtime.Waited(); !slices.Equal(got, []string{leftoverA, leftoverB}) {
-			t.Fatalf("Wait calls = %v, want the two adopted names only", got)
-		}
-	})
-}
-
-func TestAStopFailureIsReturnedAfterTheRestIsAdopted(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t, 1)
-		r.runtime.Leftovers = []string{leftoverA, leftoverB, leftoverC}
-		boom := errors.New("podman rm failed")
-		r.runtime.StopErr = map[string]error{leftoverB: boom}
-		err := r.scaler.Adopt(context.Background())
+		r.runtime.ExitName(leftoverA)
 		synctest.Wait()
-
-		if !errors.Is(err, boom) {
-			t.Fatalf("Adopt error = %v, want one wrapping %v", err, boom)
+		if err := r.scaler.Scale(ctx, message(2)); err != nil {
+			t.Fatal(err)
 		}
-		if !strings.Contains(err.Error(), leftoverB) {
-			t.Fatalf("Adopt error = %q, want one naming %s", err, leftoverB)
+		if got := len(r.runtime.Requests()); got != 0 {
+			t.Fatalf("started %d runners while the class was full", got)
 		}
-		if got := r.runtime.Stopped(); !slices.Equal(got, []string{leftoverB, leftoverC}) {
-			t.Fatalf("Stop calls = %v, want both surplus names", got)
+		r.runtime.ExitName(leftoverB)
+		synctest.Wait()
+		if err := r.scaler.Scale(ctx, message(2)); err != nil {
+			t.Fatal(err)
 		}
-		if got := r.scaler.Running(); got != 1 {
-			t.Fatalf("Running = %d, want 1", got)
+		if got := len(r.runtime.Requests()); got != 1 {
+			t.Fatalf("started %d runners after both adopted runners exited, want 1", got)
 		}
 	})
 }
@@ -915,10 +902,10 @@ func TestAStartedRunnerIsNotAdopted(t *testing.T) {
 	})
 }
 
-func TestAdoptAndStopAreLoggedByIDAndClass(t *testing.T) {
+func TestAdoptAndExitAreLoggedByIDAndClass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 1)
-		r.runtime.Leftovers = []string{leftoverA, leftoverB}
+		r.runtime.Leftovers = []string{leftoverA}
 		if err := r.scaler.Adopt(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -928,11 +915,6 @@ func TestAdoptAndStopAreLoggedByIDAndClass(t *testing.T) {
 
 		r.logs.CheckAll(t, leftoverA, leftoverB, testHost)
 		checkAttributes(t, onlyEvent(t, r.logs, "runner.adopted"), map[string]any{"runner.id": "aaaaaaaa", "runner.class": "small"})
-		stopped := onlyEvent(t, r.logs, "runner.stopped")
-		checkAttributes(t, stopped, map[string]any{"runner.id": "bbbbbbbb", "runner.class": "small", "runner.stop.reason": "surplus"})
-		if _, ok := stopped.Attributes["runner.idle.duration"]; ok {
-			t.Errorf("a surplus stop carries an idle duration: %v", stopped.Attributes)
-		}
 		checkAttributes(t, onlyEvent(t, r.logs, "runner.exited"), map[string]any{"runner.id": "aaaaaaaa", "runner.busy": true})
 	})
 }
@@ -1099,6 +1081,54 @@ func TestARemovalFailureIsLoggedAndTheClassKeepsServing(t *testing.T) {
 		}
 		if got := r.scaler.Running(); got != 1 {
 			t.Fatalf("Running = %d after a failed removal, want 1", got)
+		}
+	})
+}
+
+func TestAdoptStopsSurplusOnlyAfterGitHubRemovesItsRegistration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.runtime.Leftovers = []string{leftoverA, leftoverB}
+		if err := r.scaler.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !slices.Equal(r.registrations.Removed(), []string{leftoverB}) ||
+			!slices.Equal(r.runtime.Stopped(), []string{leftoverB}) || r.scaler.Running() != 1 {
+			t.Fatalf("remove %v, stop %v, running %d", r.registrations.Removed(), r.runtime.Stopped(), r.scaler.Running())
+		}
+	})
+}
+
+type busyRegistration struct {
+	*scalertest.Registrations
+	busy string
+}
+
+func (f busyRegistration) Remove(ctx context.Context, name string) (bool, error) {
+	if name == f.busy {
+		return false, nil
+	}
+	return f.Registrations.Remove(ctx, name)
+}
+
+func TestAdoptionCanRetireAnIdleRunnerBeforeAnOccupiedOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1)
+		r.config.Registrations = busyRegistration{r.registrations, leftoverB}
+		scale, err := scaler.New(r.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.runtime.Leftovers = []string{leftoverA, leftoverB}
+		if err := scale.Adopt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.runtime.Stopped(); !slices.Equal(got, []string{leftoverA}) {
+			t.Errorf("stopped %v, want only the idle runner", got)
+		}
+		if got := r.runtime.Waited(); !slices.Equal(got, []string{leftoverB}) {
+			t.Errorf("adopted %v, want only the busy runner", got)
 		}
 	})
 }

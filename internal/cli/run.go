@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
@@ -146,8 +147,35 @@ func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, log
 				slog.String(logging.AttributeReplacedLabels, strings.Join(set.ReplacedLabels, ",")))
 		}
 	}
+
+	rec := &recovery{logger: logger, machineName: cfg.Podman.Machine}
+	for _, b := range backends {
+		if m, ok := b.runtime.(*podman.Machine); ok {
+			rec.machine = m
+			break
+		}
+	}
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	done := make(chan struct{})
+	origin := time.Now()
+	go func() {
+		defer close(done)
+		defer logging.Recover(logger)
+		watchWake(watchCtx, func() (time.Time, time.Duration) { now := time.Now(); return now.Round(0), now.Sub(origin) },
+			func(d time.Duration) {
+				if err := rec.hostResumed(watchCtx, time.Now(), d); err != nil {
+					logger.Error("wake recovery failed", logging.Event(logging.EventHostRecoveryFailed), logging.Error(err))
+				}
+			},
+			func() {
+				if err := rec.check(watchCtx); err != nil {
+					logger.Error("wake recovery failed", logging.Event(logging.EventHostRecoveryFailed), logging.Error(err))
+				}
+			})
+	}()
+	defer func() { stopWatch(); <-done }()
 	return serve(ctx, logger, backends, func(ctx context.Context, b backend) error {
-		return serveClass(ctx, b, sets[b.class.Name], cfg, deps, client, pool, logger, registry)
+		return serveClass(ctx, b, sets[b.class.Name], cfg, deps, client, pool, logger, registry, rec)
 	})
 }
 
@@ -194,6 +222,10 @@ func newBackends(cfg config.Config, deps Dependencies, logger *slog.Logger, regi
 	if err != nil {
 		return nil, err
 	}
+	return backendsWithPodman(cfg, deps, logger, registry, containers)
+}
+
+func backendsWithPodman(cfg config.Config, deps Dependencies, logger *slog.Logger, registry *metrics.Registry, containers podmanParts) ([]backend, error) {
 	var backends []backend
 	for _, class := range runner.Classes() {
 		if maximum, ok := cfg.Classes[class.Name]; ok {
@@ -237,12 +269,16 @@ func newPodmanRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger,
 	if cfg.Podman.Machine == "" {
 		return podmanParts{runtime: runtime, repairer: runtime}, nil
 	}
+	if containers, ok := runtime.(*podman.Runtime); ok {
+		containers.MachineName = cfg.Podman.Machine
+	}
 	wrapped, err := podman.NewMachine(cfg.Podman.Machine, cfg.Podman.MachineIdleDelay, runtime, runtime)
 	if err != nil {
 		return podmanParts{}, err
 	}
 	wrapped.Logger = logger
 	wrapped.Metrics = registry
+	wrapped.Processes = deps.HostProcesses
 	return podmanParts{runtime: wrapped, repairer: runtime}, nil
 }
 
@@ -274,20 +310,34 @@ func serve(ctx context.Context, logger *slog.Logger, backends []backend, serveOn
 	return first
 }
 
+// retireBudget bounds the retirement of the idle runners of a class at shutdown. It runs after the session close
+// (5 seconds at most) and stays within the 20 seconds launchd waits for an agent to exit.
+const retireBudget = 12 * time.Second
+
 // serveClass runs the listener of one class. Its session closes after the listener returned, with a context that outlives the cancel.
 // registry is nil without a metrics object.
-func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, logger *slog.Logger, registry *metrics.Registry) error {
+func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, logger *slog.Logger, registry *metrics.Registry, rec *recovery) error {
 	class := b.class
 	scaleSetID := set.ID
 	session, err := client.MessageSessionClient(ctx, scaleSetID, cfg.Host)
 	if err != nil {
 		return fmt.Errorf("open the message session: %w", err)
 	}
+	var scale *scaler.Scaler
 	defer func() {
-		if err := session.Close(context.WithoutCancel(ctx)); err != nil {
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := session.Close(shutdown); err != nil {
 			registry.ListenerError(err)
 			logger.Error("close the message session failed", logging.Event(logging.EventSessionCloseFailed),
 				slog.String(logging.AttributeClass, string(class.Name)), logging.Error(err))
+			return
+		}
+		if scale != nil && ctx.Err() != nil {
+			// The retirement has a budget of its own: a slow session close does not leave an idle runner deregistered but running.
+			retire, cancel := context.WithTimeout(context.WithoutCancel(ctx), retireBudget)
+			defer cancel()
+			scale.RetireIdle(retire)
 		}
 	}()
 	maximum := b.maximum
@@ -305,7 +355,7 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 	if err != nil {
 		return err
 	}
-	scale, err := scaler.New(scaler.Config{
+	scale, err = scaler.New(scaler.Config{
 		Host:          cfg.Host,
 		Class:         class,
 		Image:         b.image,
@@ -317,6 +367,7 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 		Places:        pool,
 		IdleDelay:     cfg.RunnerIdleDelay,
 		Logger:        logger,
+		Online:        func(started time.Time) { rec.online(string(class.Name), started) },
 	})
 	if err != nil {
 		return err
@@ -326,6 +377,11 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 	if err := scale.Adopt(ctx); err != nil {
 		return err
 	}
+	_, machineClass := b.runtime.(*podman.Machine)
+	if err := rec.add(ctx, string(class.Name), scale, machineClass); err != nil {
+		return err
+	}
+	defer rec.remove(scale)
 	logger.Info("serving the scale set", logging.Event(logging.EventScaleSetServing),
 		slog.String(logging.AttributeClass, string(class.Name)),
 		slog.Int(logging.AttributeScaleSetID, scaleSetID),

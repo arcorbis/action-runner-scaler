@@ -14,6 +14,8 @@ const (
 	AttributeScaleSetLabels      = "runner.scale_set.labels"
 	AttributeReplacedLabels      = "runner.scale_set.replaced_labels"
 	AttributeRunnerID            = "runner.id"
+	AttributeOnlineDuration      = "runner.online.duration"
+	AttributeOfflineDuration     = "runner.offline.duration"
 	AttributeExitCode            = "process.exit.code"
 	AttributeDuration            = "runner.duration"
 	AttributeBusy                = "runner.busy"
@@ -22,7 +24,12 @@ const (
 	AttributeEarlyExits          = "runner.early_exits"
 	AttributePauseDuration       = "runner.pause.duration"
 	AttributeRepairStep          = "runner.repair.step"
+	AttributeRecoveryDuration    = "host.recovery.duration"
+	AttributeHostSleepDuration   = "host.sleep.duration"
+	AttributeMachineClockSkew    = "runner.machine.clock.skew"
+	AttributeBusyCount           = "runner.busy.count"
 	AttributeMachineName         = "runner.machine.name"
+	AttributeLeftoverPID         = "process.pid"
 	AttributeErrorType           = "error.type"
 	AttributeExceptionType       = "exception.type"
 	AttributeExceptionMessage    = "exception.message"
@@ -39,8 +46,10 @@ const (
 
 // The values of runner.stop.reason.
 const (
-	StopReasonIdle    = "idle"
-	StopReasonSurplus = "surplus"
+	StopReasonHandover    = "handover"
+	StopReasonHostResumed = "host_resumed"
+	StopReasonIdle        = "idle"
+	StopReasonSurplus     = "surplus"
 )
 
 // The values of runner.repair.step.

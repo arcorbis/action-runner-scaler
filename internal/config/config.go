@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -343,10 +344,20 @@ func (p *filePodman) validate() (Podman, error) {
 		return result, nil
 	}
 	result.Machine = *p.Machine
+	// Without a connection, podman uses the default one of the user, which another machine can take over.
+	if !slices.ContainsFunc(p.Environment, namesConnection) {
+		result.Environment = append(slices.Clone(p.Environment), "CONTAINER_CONNECTION="+result.Machine)
+	}
 	if result.MachineIdleDelay, err = requiredDuration("podman.machine_idle_delay", p.MachineIdleDelay); err != nil {
 		return Podman{}, err
 	}
 	return result, nil
+}
+
+// namesConnection reports whether the environment entry selects the Podman service.
+func namesConnection(entry string) bool {
+	name, _, _ := strings.Cut(entry, "=")
+	return name == "CONTAINER_CONNECTION" || name == "CONTAINER_HOST"
 }
 
 func required(field string, value *string) (string, error) {

@@ -362,8 +362,12 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		synctest.Wait()
 		commands = fake.Calls()
 		wantCommands = append(wantCommands, inspect, inspect, "ps --quiet", "machine stop "+machineName)
-		if !slices.Equal(commands, wantCommands) {
-			t.Errorf("podman commands = %q, want %q", commands, wantCommands)
+		// Recovery checks may inspect the running machine at each tick.
+		withoutInspect := func(calls []string) []string {
+			return slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return call == inspect })
+		}
+		if !slices.Equal(withoutInspect(commands), withoutInspect(wantCommands)) || len(commands)-len(withoutInspect(commands)) < len(wantCommands)-len(withoutInspect(wantCommands)) {
+			t.Errorf("podman commands = %q, want %q with possible recovery inspections", commands, wantCommands)
 		}
 
 		cancel()

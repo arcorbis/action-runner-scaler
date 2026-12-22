@@ -76,7 +76,7 @@ var (
 	clone    = tartPath + " clone " + image + " " + name
 	boots    = tartPath + " run --no-graphics " + name
 	ip       = tartPath + " ip --wait 120 " + name
-	ssh      = sshPath + " -i " + keyPath + " -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null " + guestUser + "@" + address + " IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; exec ~/actions-runner/bin/Runner.Listener run"
+	ssh      = sshPath + " -i " + keyPath + " -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ServerAliveCountMax=4 " + guestUser + "@" + address + " IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; exec ~/actions-runner/bin/Runner.Listener run"
 	list     = tartPath + " list --format json"
 	stop     = tartPath + " stop " + name
 	deletion = tartPath + " delete " + name
@@ -137,11 +137,18 @@ func TestTheJITConfigurationIsOnlyOnTheStandardInputOfSSH(t *testing.T) {
 
 func TestTheEndOfTheSessionIsLoggedWithItsExitCode(t *testing.T) {
 	for _, c := range []struct {
-		code  int
-		level slog.Level
-	}{{0, slog.LevelInfo}, {1, slog.LevelWarn}, {-1, slog.LevelWarn}} {
+		code   int
+		level  slog.Level
+		output string
+		cause  string
+	}{
+		{0, slog.LevelInfo, "", ""},
+		{1, slog.LevelWarn, "token not yet valid " + jitConfig, "clock_skew"},
+		{-1, slog.LevelWarn, "", "unknown"},
+	} {
 		synctest.Test(t, func(t *testing.T) {
 			r := newRig(t)
+			r.commands.SSHOutput = c.output
 			if _, err := r.runtime.Run(context.Background(), request()); err != nil {
 				t.Fatal(err)
 			}
@@ -155,6 +162,11 @@ func TestTheEndOfTheSessionIsLoggedWithItsExitCode(t *testing.T) {
 			if got.Level != c.level || got.Attributes["process.exit.code"].Int64() != int64(c.code) || got.Attributes["runner.id"].String() != "0a1b2c3d" {
 				t.Errorf("exit %d logged as %s %v, want %s with the code and the runner ID", c.code, got.Level, got.Attributes, c.level)
 			}
+			cause, present := got.Attributes["runner.exit.cause"]
+			if present != (c.cause != "") || (present && cause.String() != c.cause) {
+				t.Errorf("runner.exit.cause = %v, want %q", cause, c.cause)
+			}
+			r.logs.CheckAll(t, jitConfig, host)
 		})
 	}
 }
@@ -295,7 +307,7 @@ func TestStopReportsAFailedList(t *testing.T) {
 
 func TestListReturnsTheVMsOfTheScalerForTheClass(t *testing.T) {
 	r := newRig(t)
-	for _, vm := range []string{name, "other-host-macos-0a1b2c3d", "invented-host-small-0a1b2c3d", "invented-host-macosx-0a1b2c3d", "invented-host-macos-ffffffff"} {
+	for _, vm := range []string{name, "other-host-macos-0a1b2c3d", "invented-host-small-0a1b2c3d", "invented-host-macosx-0a1b2c3d", "invented-host-macos-ffffffff", "invented-host-macos-not-generated"} {
 		r.commands.AddVM(vm)
 	}
 	got, err := r.runtime.List(context.Background(), "macos")
@@ -453,7 +465,155 @@ func TestAPanicAfterTheSessionIsLoggedAndEndsTheProcess(t *testing.T) {
 	if exit.Code != 2 || len(records) != 2 || records[1].Event != logging.EventScalerPanicked {
 		t.Fatalf("exit %d with %d lines, want 2 and a last scaler.panicked line: %s", exit.Code, len(records), exit.Stderr)
 	}
-	if trace := records[1].Attributes["exception.stacktrace"].String(); !strings.Contains(trace, "tart_test.panickingCommands.Output(") || !strings.Contains(trace, "(*Runtime).Run.func1()") {
+	if trace := records[1].Attributes["exception.stacktrace"].String(); !strings.Contains(trace, "tart_test.panickingCommands.Output(") || !strings.Contains(trace, "(*Runtime).StartRunnerSession.func1()") {
 		t.Errorf("the stack does not name the fake and the session goroutine:\n%s", trace)
+	}
+}
+
+func TestRunSignalsOnlineFromSSHOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.commands.SSHOutput = "2026-01-02 15:04:05Z: Listening for Jobs\r\n"
+		req := request()
+		online := make(chan struct{})
+		req.Online = func() { close(online) }
+		exited, err := r.runtime.Run(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.commands.End(1, 0)
+		<-exited
+		select {
+		case <-online:
+		default:
+			t.Fatal("SSH output did not signal readiness")
+		}
+	})
+}
+
+func TestWaitRemovesAVMThatTheFirstListShowsStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.commands.AddStoppedVM(name)
+		gone, err := r.runtime.Wait(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !isClosed(gone) {
+			t.Fatal("Wait is open on a stopped VM")
+		}
+		if vms := r.commands.VMs(); len(vms) != 0 {
+			t.Errorf("VMs %q left after the wait", vms)
+		}
+		removed := r.logs.Events(logging.EventRunnerVMOrphanRemoved)
+		if len(removed) != 1 || removed[0].Level != slog.LevelWarn || removed[0].Attributes["runner.id"].String() != "0a1b2c3d" {
+			t.Fatalf("runner.vm.orphan.removed records = %v, want one at WARN with the runner ID", removed)
+		}
+		r.logs.CheckAll(t, host)
+	})
+}
+
+func TestWaitRemovesAVMThatTwoListsInARowShowStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.commands.AddVM(name)
+		gone, err := r.runtime.Wait(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.commands.StopVM(name)
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		if isClosed(gone) || len(r.commands.VMs()) != 1 {
+			t.Fatal("Wait removed the VM after a single list that shows it stopped")
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if !isClosed(gone) {
+			t.Fatal("Wait is open after two lists that show the VM stopped")
+		}
+		if vms := r.commands.VMs(); len(vms) != 0 {
+			t.Errorf("VMs %q left after the wait", vms)
+		}
+		if n := len(r.logs.Events(logging.EventRunnerVMOrphanRemoved)); n != 1 {
+			t.Errorf("%d runner.vm.orphan.removed records, want 1: %s", n, r.logs)
+		}
+	})
+}
+
+func TestWaitEndsOnAStoppedVMWhoseRemovalFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.commands.AddStoppedVM(name)
+		r.commands.Errs[deletion] = errors.New("invented deletion failure")
+		gone, err := r.runtime.Wait(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !isClosed(gone) {
+			t.Fatal("Wait is open on a stopped VM whose removal failed")
+		}
+		failed := r.logs.Events(logging.EventRunnerVMRemoveFailed)
+		if len(failed) != 1 || failed[0].Level != slog.LevelError || failed[0].Attributes["runner.id"].String() != "0a1b2c3d" {
+			t.Fatalf("runner.vm.remove.failed records = %v, want one at ERROR with the runner ID", failed)
+		}
+		if n := len(r.logs.Events(logging.EventRunnerVMOrphanRemoved)); n != 0 {
+			t.Errorf("%d runner.vm.orphan.removed records after a failed removal, want 0", n)
+		}
+		r.logs.CheckAll(t, "invented deletion failure", host)
+	})
+}
+
+// listedAs answers every list with a fixed output and runs every other call on the fake.
+type listedAs struct {
+	*tarttest.Commands
+	output string
+}
+
+func (l listedAs) Output(ctx context.Context, path string, arguments ...string) (string, error) {
+	if arguments[0] == "list" {
+		return l.output, nil
+	}
+	return l.Commands.Output(ctx, path, arguments...)
+}
+
+func TestWaitReadsTheStateOfTheVM(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		fields  string
+		removed bool
+	}{
+		{"state stopped", `"State":"stopped","Running":true`, true},
+		{"state running", `"State":"running","Running":false`, false},
+		{"state suspended", `"State":"suspended","Running":false`, false},
+		{"no state, not running", `"Running":false`, true},
+		{"no state, running", `"Running":true`, false},
+		{"neither field", ``, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fields := c.fields
+				if fields != "" {
+					fields = "," + fields
+				}
+				commands := listedAs{&tarttest.Commands{Image: image, Errs: map[string]error{}},
+					`[{"Name":"` + name + `","Source":"local"` + fields + `}]`}
+				runtime, err := tart.New(validConfig(commands))
+				if err != nil {
+					t.Fatal(err)
+				}
+				gone, err := runtime.Wait(t.Context(), name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if isClosed(gone) != c.removed || slices.Contains(commands.Calls(), deletion) != c.removed {
+					t.Errorf("closed %t with calls %q, want a removal: %t", isClosed(gone), commands.Calls(), c.removed)
+				}
+			})
+		})
 	}
 }

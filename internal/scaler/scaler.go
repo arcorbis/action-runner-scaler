@@ -26,9 +26,13 @@ type Jobs interface {
 type Registrations interface {
 	// JITConfig returns the encoded just-in-time configuration of the runner name, or an empty string when the service issued none.
 	JITConfig(ctx context.Context, name string) (string, error)
-	// Remove deletes the registration of the runner name. It reports false when GitHub holds no runner of that name.
+	// Remove reports whether GitHub deregistered the runner. A busy runner returns false.
+	// A runner that GitHub does not hold returns false and ErrNotRegistered.
 	Remove(ctx context.Context, name string) (bool, error)
 }
+
+// ErrNotRegistered reports a runner that GitHub does not hold: no job can reach it.
+var ErrNotRegistered = errors.New("runner not registered")
 
 // Repairer repairs the container runtime of a paused class.
 type Repairer interface {
@@ -67,6 +71,8 @@ type Config struct {
 	Metrics Metrics
 	// Now is the clock of the crash-loop breaker. Nil reads the system clock.
 	Now func() time.Time
+	// Online is called when a new runner becomes online, with the time its launch began.
+	Online func(time.Time)
 	// Random is the source of the runner name suffix. Nil reads from the system random generator.
 	Random io.Reader
 	// Logger receives one record per runner start, adoption, stop, exit and removal, and per pause of the class. Nil discards them.
@@ -74,18 +80,20 @@ type Config struct {
 }
 
 // Scaler starts a runner container of one size class for each job assigned to its scale set.
-// It stops a container only to drop the surplus of a previous run in Adopt, or a runner that waited
-// longer than IdleDelay for a job while more run than are wanted: a runner exits after its one job.
+// It stops a runner that waited longer than IdleDelay for a job while more run than are wanted.
+// A busy runner exits on its own after its one job.
 type Scaler struct {
-	config  Config
-	logger  *slog.Logger
-	metrics Metrics
-	running atomic.Int64
+	scaleMu    sync.Mutex
+	recovering bool
+	config     Config
+	logger     *slog.Logger
+	metrics    Metrics
+	running    atomic.Int64
 	// counted holds the runners counted in running, by name.
 	countedMu sync.Mutex
 	counted   map[string]*tracked
 	breaker   breaker
-	// desired is the last TotalAssignedJobs seen. Scale is never called concurrently, so it needs no lock.
+	// desired is the last TotalAssignedJobs seen. scaleMu guards it.
 	desired int
 }
 
@@ -142,6 +150,8 @@ func (s *Scaler) Running() int {
 // and starts runners until Running reaches the number of jobs assigned.
 // A full size class ends the starting without an error: a later message starts the rest.
 func (s *Scaler) Scale(ctx context.Context, message Message) error {
+	s.scaleMu.Lock()
+	defer s.scaleMu.Unlock()
 	s.metrics.Polled(s.config.Class.Name)
 	s.reportJobs(message)
 	if err := s.acquire(ctx, message.Available); err != nil {
@@ -151,6 +161,14 @@ func (s *Scaler) Scale(ctx context.Context, message Message) error {
 		s.desired = *message.Assigned
 	}
 	s.markBusy(message.JobsStarted)
+	if s.recovering {
+		return nil
+	}
+	return s.reconcile(ctx)
+}
+
+// reconcile starts and stops runners for the last desired count. The caller holds scaleMu.
+func (s *Scaler) reconcile(ctx context.Context) error {
 	if err := s.stopIdle(ctx); err != nil {
 		return err
 	}
@@ -250,16 +268,18 @@ func (s *Scaler) start(ctx context.Context) (started bool, err error) {
 		release()
 		return false, fmt.Errorf("name a runner: %w", err)
 	}
-	exited, err := s.launch(ctx, name)
+	online := make(chan struct{})
+	launched := time.Now()
+	exited, err := s.launch(ctx, name, sync.OnceFunc(func() { close(online) }))
 	if err != nil {
 		release()
 		return false, fmt.Errorf("start runner %s: %w", name, err)
 	}
-	s.track(ctx, logging.EventRunnerStarted, name, false, exited, release)
+	s.track(ctx, logging.EventRunnerStarted, name, false, exited, online, release, launched)
 	return true, nil
 }
 
-func (s *Scaler) launch(ctx context.Context, name string) (<-chan struct{}, error) {
+func (s *Scaler) launch(ctx context.Context, name string, online func()) (<-chan struct{}, error) {
 	config, err := s.config.Registrations.JITConfig(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("generate the JIT configuration: %w", err)
@@ -272,6 +292,7 @@ func (s *Scaler) launch(ctx context.Context, name string) (<-chan struct{}, erro
 		Class:     s.config.Class,
 		Image:     s.config.Image,
 		JITConfig: config,
+		Online:    online,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("run the container: %w", err)
@@ -294,7 +315,7 @@ func (zeroes) Read(p []byte) (int, error) {
 // A runner that exits before it took a job, unless the end of ctx caused the exit, is removed from GitHub.
 // An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit.
 // A panic in the exit watcher is written as scaler.panicked and exits the process.
-func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited <-chan struct{}, release func()) {
+func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited, online <-chan struct{}, release func(), launched time.Time) {
 	entry := &tracked{started: time.Now(), busy: busy}
 	s.countedMu.Lock()
 	s.counted[name] = entry
@@ -303,6 +324,9 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 	s.logger.Info(strings.ReplaceAll(event, ".", " "), s.runnerAttributes(event, name)...)
 	go func() {
 		defer logging.Recover(s.logger)
+		if online != nil {
+			s.watchOnline(ctx, name, entry.started, launched, online, exited)
+		}
 		<-exited
 		s.running.Add(-1)
 		s.countedMu.Lock()
@@ -326,16 +350,20 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 
 // remove deletes the registration of a runner that exited before it took a job. A failure is logged and counted,
 // and does not stop the class.
-func (s *Scaler) remove(ctx context.Context, name string) {
+func (s *Scaler) remove(ctx context.Context, name string) bool {
 	removed, err := s.config.Registrations.Remove(ctx, name)
+	if errors.Is(err, ErrNotRegistered) {
+		return false
+	}
 	if err != nil {
 		s.logger.Error("runner not removed", s.runnerAttributes(logging.EventRunnerRemoveFailed, name, logging.Error(err))...)
 		s.metrics.RegistrationError(err)
-		return
+		return false
 	}
 	if removed {
 		s.logger.Info("runner removed", s.runnerAttributes(logging.EventRunnerRemoved, name)...)
 	}
+	return removed
 }
 
 // runnerAttributes returns the event, the runner ID and the class, followed by more.
@@ -369,7 +397,8 @@ func (s *Scaler) isCounted(name string) bool {
 }
 
 // Adopt counts the containers of the size class left by a previous run, each holding a place until it exits.
-// A container beyond the free places is stopped. A name already counted is skipped.
+// A surplus runner is stopped only after GitHub accepts its deregistration.
+// A name already counted is skipped.
 // A failure on one name does not keep the others from being adopted; the failures are returned together.
 func (s *Scaler) Adopt(ctx context.Context) error {
 	class := s.config.Class.Name
@@ -377,22 +406,30 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list the %s containers: %w", class, err)
 	}
-	var failures []error
+	free, err := s.config.Places.Free(class)
+	if err != nil {
+		return err
+	}
+	var candidates []string
 	for _, name := range names {
-		if s.isCounted(name) {
+		if !s.isCounted(name) && !slices.Contains(candidates, name) {
+			candidates = append(candidates, name)
+		}
+	}
+	surplus := len(candidates) - free
+	for i := len(candidates) - 1; i >= 0 && surplus > 0 && ctx.Err() == nil; i-- {
+		if stopped, _ := s.retire(ctx, candidates[i], logging.StopReasonSurplus, false); stopped {
+			s.metrics.RunnerExited(class, "surplus")
+			candidates[i] = ""
+			surplus--
+		}
+	}
+	var failures []error
+	for _, name := range candidates {
+		if name == "" {
 			continue
 		}
-		release, err := s.config.Places.TryAcquire(class)
-		if errors.Is(err, runner.ErrFull) {
-			if err := s.config.Runtime.Stop(ctx, name); err != nil {
-				failures = append(failures, fmt.Errorf("stop surplus container %s: %w", name, err))
-				continue
-			}
-			s.logger.Info("runner stopped", s.runnerAttributes(logging.EventRunnerStopped, name,
-				slog.String(logging.AttributeStopReason, logging.StopReasonSurplus))...)
-			s.metrics.RunnerExited(class, ExitSurplus)
-			continue
-		}
+		release, err := s.config.Places.Adopt(class)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("adopt container %s: %w", name, err))
 			continue
@@ -403,7 +440,7 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("wait for container %s: %w", name, err))
 			continue
 		}
-		s.track(ctx, logging.EventRunnerAdopted, name, true, exited, release)
+		s.track(ctx, logging.EventRunnerAdopted, name, true, exited, nil, release, time.Time{})
 	}
 	return errors.Join(failures...)
 }
