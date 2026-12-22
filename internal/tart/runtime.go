@@ -194,6 +194,8 @@ func (r *Runtime) startSSH(name, jitConfig string, address netip.Addr, outputTai
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=no",
 		"-o", "UserKnownHostsFile=/dev/null",
+		"-o", "ServerAliveInterval=" + strconv.Itoa(int(aliveInterval/time.Second)),
+		"-o", "ServerAliveCountMax=" + strconv.Itoa(aliveCountMax),
 		r.config.GuestUser + "@" + address.String(),
 		remoteCommand,
 	}, jitConfig+"\n", outputTail)

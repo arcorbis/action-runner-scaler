@@ -76,7 +76,7 @@ var (
 	clone    = tartPath + " clone " + image + " " + name
 	boots    = tartPath + " run --no-graphics " + name
 	ip       = tartPath + " ip --wait 120 " + name
-	ssh      = sshPath + " -i " + keyPath + " -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null " + guestUser + "@" + address + " IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; exec ~/actions-runner/bin/Runner.Listener run"
+	ssh      = sshPath + " -i " + keyPath + " -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=15 -o ServerAliveCountMax=4 " + guestUser + "@" + address + " IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; exec ~/actions-runner/bin/Runner.Listener run"
 	list     = tartPath + " list --format json"
 	stop     = tartPath + " stop " + name
 	deletion = tartPath + " delete " + name
