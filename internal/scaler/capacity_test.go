@@ -183,6 +183,100 @@ func TestWakeStartsNoRunnerForAJobThatEnded(t *testing.T) {
 	})
 }
 
+// GitHub reports a job completed, with the count of the jobs left, before the container of its runner exits.
+func TestAQueuedJobStartsOnceTheRunnerOfACompletedJobExits(t *testing.T) {
+	left := 1
+	cases := []struct {
+		name     string
+		messages func(finished string) []scaler.Message
+	}{
+		{"the completion holds the count", func(finished string) []scaler.Message {
+			return []scaler.Message{{JobsCompleted: []scaler.Job{{Runner: finished}}, Assigned: &left}}
+		}},
+		{"the count follows the completion", func(finished string) []scaler.Message {
+			return []scaler.Message{{JobsCompleted: []scaler.Job{{Runner: finished}}}, {Assigned: &left}}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := capacityRig(t, runner.Capacity{CPUs: 2, MemoryGiB: 4}, nil)
+				if err := r.scale(t, message(2)); err != nil {
+					t.Fatal(err)
+				}
+				finished := r.runnerName(t, 0)
+				if err := r.scale(t, scaler.Message{JobsStarted: []scaler.Job{{Runner: finished}}}); err != nil {
+					t.Fatal(err)
+				}
+				for _, message := range tc.messages(finished) {
+					if err := r.scale(t, message); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.runtime.Exit(0)
+				synctest.Wait()
+				if err := r.scaler.Wake(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if got := len(r.runtime.Requests()); got != 2 {
+					t.Fatalf("%d runners started, want 2: the count holds the queued job only", got)
+				}
+			})
+		})
+	}
+}
+
+// A completion without a count leaves the finished job in the last count, so its exit still takes it out.
+func TestTheExitOfACompletedJobOutsideTheCountStartsNoRunner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := capacityRig(t, runner.Capacity{CPUs: 4, MemoryGiB: 8}, nil)
+		if err := r.scale(t, message(1)); err != nil {
+			t.Fatal(err)
+		}
+		finished := r.runnerName(t, 0)
+		if err := r.scale(t, scaler.Message{JobsStarted: []scaler.Job{{Runner: finished}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.scale(t, scaler.Message{JobsCompleted: []scaler.Job{{Runner: finished}}}); err != nil {
+			t.Fatal(err)
+		}
+		r.runtime.Exit(0)
+		synctest.Wait()
+		if err := r.scaler.Wake(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if got := len(r.runtime.Requests()); got != 1 {
+			t.Fatalf("%d runners started, want 1: the only job is done", got)
+		}
+	})
+}
+
+// The completion of a job that ended during a restart may reach no session, so the count of the new session may
+// leave it out already.
+func TestTheExitOfAnAdoptedRunnerTakesNoJobOutOfTheCount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := capacityRig(t, runner.Capacity{CPUs: 2, MemoryGiB: 4}, nil)
+		r.runtime.Leftovers = []string{leftoverA}
+		if err := r.scaler.Adopt(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.scale(t, message(1)); err != nil {
+			t.Fatal(err)
+		}
+		r.runtime.ExitName(leftoverA)
+		synctest.Wait()
+		if err := r.scaler.Wake(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if got := len(r.runtime.Requests()); got != 1 {
+			t.Fatalf("%d runners started after the exit of the adopted runner, want 1 for the job assigned", got)
+		}
+	})
+}
+
 func TestAWakeStopsAnIdleRunnerLeftOverByAJobThatEnded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 3)
