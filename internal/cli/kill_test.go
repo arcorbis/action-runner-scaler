@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -210,5 +211,34 @@ func TestKillAllFailsOnARunningContainerItCannotRemoveAndNamesTheCause(t *testin
 	}
 	if !strings.Contains(errOut.String(), "small runner dead0001") || strings.Contains(errOut.String(), "a11e0001") {
 		t.Errorf("standard error = %q, want only the dead container", errOut.String())
+	}
+}
+
+func TestStopAndKillAllTellPodmanItsMachine(t *testing.T) {
+	program := filepath.Join(t.TempDir(), "podman")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\n[ \"$1\" = machine ] && echo running\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"stop", "kill-all"} {
+		t.Run(command, func(t *testing.T) {
+			var containers *podman.Runtime
+			deps := cli.Dependencies{
+				GOOS:       "linux",
+				RunCommand: func(context.Context, string, ...string) error { return nil },
+				NewPodman: func(string, []string, *slog.Logger, podman.Recorder) (cli.Podman, error) {
+					var err error
+					containers, err = podman.New(program, nil)
+					return containers, err
+				},
+				Stdout: io.Discard,
+			}
+			path := writeConfig(t, "/unused/app-key", map[string]int{"small": 1}, "test-machine")
+			if err := cli.Run(t.Context(), []string{command, "--config", path, "--force"}, deps, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if got := containers.MachineName; got != "test-machine" {
+				t.Errorf("machine = %q, want test-machine: a container without storage is removed inside it", got)
+			}
+		})
 	}
 }

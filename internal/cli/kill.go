@@ -133,6 +133,7 @@ func stoppedServiceBackends(ctx context.Context, cfg config.Config, deps Depende
 		return nil, err
 	}
 	if cfg.Podman.Machine != "" {
+		nameMachine(runtime, cfg.Podman.Machine)
 		state, err := runtime.Output(ctx, "machine", "inspect", "--format", "{{.State}}", cfg.Podman.Machine)
 		if err != nil {
 			return nil, errors.New("inspect the Podman machine")
