@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -187,22 +188,22 @@ runner_scaler_runner_nonzero_exits_total{runner_class="macos"} 1
 
 func TestEachComponentCountsItsErrorsByTheirLogType(t *testing.T) {
 	registry := newRegistry(t)
-	wrapped := fmt.Errorf("close: %w", errors.New("canary-host refused"))
+	wrapped := fmt.Errorf("close canary-host: %w", syscall.ECONNREFUSED)
 	registry.ListenerError(wrapped)
 	registry.RegistrationError(errors.New("canary-runner-name"))
 	registry.PodmanError(wrapped)
 	registry.PodmanError(wrapped)
 	registry.TartError(errors.Join(wrapped))
-	if logging.ErrorType(wrapped) != "*fmt.wrapError" {
-		t.Fatalf("the error.type of the log is %q, want *fmt.wrapError", logging.ErrorType(wrapped))
+	if logging.ErrorType(wrapped) != "syscall.Errno" {
+		t.Fatalf("the error.type of the log is %q, want syscall.Errno", logging.ErrorType(wrapped))
 	}
 	compare(t, registry, `
 # HELP cicd_system_errors_total Failures of a component of the scaler, by component and by the Go type of the error.
 # TYPE cicd_system_errors_total counter
-cicd_system_errors_total{cicd_system_component="listener",error_type="*fmt.wrapError"} 1
-cicd_system_errors_total{cicd_system_component="podman",error_type="*fmt.wrapError"} 2
+cicd_system_errors_total{cicd_system_component="listener",error_type="syscall.Errno"} 1
+cicd_system_errors_total{cicd_system_component="podman",error_type="syscall.Errno"} 2
 cicd_system_errors_total{cicd_system_component="registration",error_type="*errors.errorString"} 1
-cicd_system_errors_total{cicd_system_component="tart",error_type="*errors.joinError"} 1
+cicd_system_errors_total{cicd_system_component="tart",error_type="syscall.Errno"} 1
 `, "cicd_system_errors_total")
 }
 

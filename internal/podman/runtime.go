@@ -3,13 +3,19 @@ package podman
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
@@ -26,6 +32,8 @@ const (
 type Runtime struct {
 	// Logger receives one record per container exit and per repair step. Nil discards them.
 	Logger *slog.Logger
+	// MachineName is the configured machine, empty when Podman runs directly on the host.
+	MachineName string
 	// Metrics counts each non-zero exit and each failed repair step. Nil counts nothing.
 	Metrics Recorder
 
@@ -54,7 +62,7 @@ func New(path string, environment []string) (*Runtime, error) {
 
 // Run builds the invocation of the request and starts `podman` with its arguments, in the base environment plus the environment of the invocation.
 // It returns once the process started. The process is not bound to ctx: a shutdown never kills a runner in its job.
-// Its output is discarded. exited is closed after the process ended and its exit code was logged, and counted when it is not 0.
+// exited is closed after the process ended and its exit was logged.
 func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{}, error) {
 	invocation, err := BuildInvocation(request)
 	if err != nil {
@@ -63,6 +71,10 @@ func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{
 	name := request.Name
 	command := exec.Command(r.path, invocation.Arguments...)
 	command.Env = r.childEnvironment(invocation.Environment)
+	var output logging.ExitOutput
+	stream := runner.ObserveOnline(&output, request.Online)
+	command.Stdout, command.Stderr = stream, stream
+	command.WaitDelay = 3 * time.Second
 	if err := command.Start(); err != nil {
 		return nil, fmt.Errorf("start podman for runner %s: %w", name, err)
 	}
@@ -81,17 +93,32 @@ func (r *Runtime) Run(_ context.Context, request runner.Request) (<-chan struct{
 		// ExitCode is -1 for a process killed by a signal.
 		code := command.ProcessState.ExitCode()
 		level := slog.LevelInfo
+		attributes := []any{logging.Event(logging.EventRunnerContainerExited),
+			slog.String(logging.AttributeRunnerID, runner.ID(name)), slog.Int(logging.AttributeExitCode, code)}
+		cause := output.Cause()
 		if code != 0 {
 			level = slog.LevelWarn
+			if r.machineStopped() {
+				cause = logging.ExitMachineStopped
+			}
+			attributes = append(attributes, logging.ExitCauseAttribute(cause))
 			recorderOr(r.Metrics).NonZeroExit(request.Class.Name)
 		}
-		r.logger().Log(context.Background(), level, "runner container exited",
-			logging.Event(logging.EventRunnerContainerExited),
-			slog.String(logging.AttributeRunnerID, runner.ID(name)),
-			slog.Int(logging.AttributeExitCode, code))
+		r.logger().Log(context.Background(), level, "runner container exited", attributes...)
 		close(exited)
 	}()
 	return exited, nil
+}
+
+// machineStopped checks the VM separately from the container process, including exits without a status.
+func (r *Runtime) machineStopped() bool {
+	if r.MachineName == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	state, err := r.Output(ctx, "machine", "inspect", "--format", "{{.State}}", r.MachineName)
+	return err == nil && strings.TrimSpace(state) == "stopped"
 }
 
 // Wait starts `podman wait` for the container of that name. The returned channel is closed when that process ends,
@@ -112,10 +139,22 @@ func (r *Runtime) Wait(ctx context.Context, name string) (<-chan struct{}, error
 
 // Stop removes the container of that name, running or not. A missing container is no error.
 func (r *Runtime) Stop(ctx context.Context, name string) error {
-	if _, err := r.output(ctx, "rm", "--force", "--ignore", "--", name); err != nil {
-		return fmt.Errorf("stop container %s: %w", name, err)
+	_, removeErr := r.output(ctx, "rm", "--force", "--ignore", "--", name)
+	if removeErr == nil {
+		return nil
 	}
-	return nil
+
+	// A stale container may appear in ps even though the store cannot resolve its name.
+	filter := "name=^" + regexp.QuoteMeta(name) + "$"
+	output, err := r.output(ctx, "ps", "--all", "--no-trunc", "--filter", filter, "--format", "{{.ID}}")
+	id := strings.TrimSpace(output)
+	if _, decodeErr := hex.DecodeString(id); err == nil && decodeErr == nil && len(id) == 64 {
+		_, err = r.output(ctx, "rm", "--force", "--ignore", "--", id)
+		if err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("stop container %s: %w", name, errors.Join(removeErr, err))
 }
 
 // List returns the names of the containers of a size class, running or not.
@@ -135,7 +174,8 @@ func (r *Runtime) List(ctx context.Context, class runner.ClassName) ([]string, e
 }
 
 // Output runs podman with the arguments in the base environment, waits for it and returns its standard output.
-// A failure carries the start of the error output. It satisfies the Commands interface of the machine package.
+// A failure is a logging.CommandError that names the subcommand and carries the start of the error output.
+// It satisfies the Commands interface of the machine package.
 func (r *Runtime) Output(ctx context.Context, arguments ...string) (string, error) {
 	return r.output(ctx, arguments...)
 }
@@ -144,14 +184,23 @@ func (r *Runtime) Output(ctx context.Context, arguments ...string) (string, erro
 func (r *Runtime) output(ctx context.Context, arguments ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 	command := exec.CommandContext(ctx, r.path, arguments...)
+	if runtime.GOOS == "darwin" && len(arguments) >= 2 && arguments[0] == "machine" && arguments[1] == "start" {
+		// The VM and its network helper must outlive the scaler's launchd process group.
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		// Podman handles SIGTERM by cleaning up the networking it started.
+		command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
+		command.WaitDelay = 5 * time.Second
+	}
 	command.Env = r.childEnvironment(nil)
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
-		if detail := strings.TrimSpace(truncate(stderr.String())); detail != "" {
-			return "", fmt.Errorf("%w: %s", err, detail)
+		var classifier logging.ExitOutput
+		_, _ = classifier.Write(stderr.Bytes())
+		return "", &logging.CommandError{
+			Program: "podman", Verb: logging.CommandVerb(arguments, verbs), Cause: classifier.Cause(),
+			Detail: strings.TrimSpace(truncate(stderr.String())), Err: err,
 		}
-		return "", err
 	}
 	return stdout.String(), nil
 }

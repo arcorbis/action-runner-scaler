@@ -16,6 +16,9 @@ import (
 // runningState is the State the machine reports while it runs.
 const runningState = "running"
 
+// stoppedState is the State the machine reports while it does not run and no start is in progress.
+const stoppedState = "stopped"
+
 // Commands runs the podman binary and returns its standard output. *Runtime satisfies it.
 type Commands interface {
 	Output(ctx context.Context, args ...string) (string, error)
@@ -27,6 +30,8 @@ type Machine struct {
 	Logger *slog.Logger
 	// Metrics counts each failure of the idle stop. Nil counts nothing.
 	Metrics Recorder
+	// Processes finds and ends the network helpers of an earlier start. Nil leaves them.
+	Processes Processes
 
 	name      string
 	idleDelay time.Duration
@@ -154,6 +159,10 @@ func (m *Machine) ensure(ctx context.Context) error {
 	}
 	if strings.TrimSpace(state) == runningState {
 		return nil
+	}
+	// Any other state can be a start in progress, whose helper runs before its virtual machine.
+	if strings.TrimSpace(state) == stoppedState {
+		m.stopLeftovers(ctx)
 	}
 	if _, err := m.commands.Output(ctx, "machine", "start", m.name); err != nil {
 		return fmt.Errorf("start podman machine %s: %w", m.name, err)

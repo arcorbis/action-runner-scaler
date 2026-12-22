@@ -19,6 +19,7 @@ const (
 // Set the exported fields before the first call.
 type Commands struct {
 	State      string
+	Clock      string
 	InspectErr error
 	StartErr   error
 	StopErr    error
@@ -57,6 +58,8 @@ func (f *Commands) Output(_ context.Context, arguments ...string) (string, error
 		}
 		f.SetState(Stopped)
 		return "", nil
+	case slices.Equal(arguments[:min(2, len(arguments))], []string{"machine", "ssh"}):
+		return f.Clock, nil
 	case call == "ps --quiet":
 		return ps, psErr
 	}

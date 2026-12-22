@@ -4,7 +4,7 @@ A Go program that listens to GitHub for waiting jobs and starts one ephemeral ru
 
 Podman starts `/home/runner/bin/Runner.Listener run`. The runner reads its JIT configuration from `ACTIONS_RUNNER_INPUT_JITCONFIG`. The container root is writable so the runner can write its JIT files into `/home/runner`.
 
-A host whose configuration has a `macos` object also serves the scale set `<host>-macos`. Each of its runners runs in a VM that tart clones from `macos.image`, boots and deletes once the runner exits. The runner starts over SSH and reads its JIT configuration from standard input. tart and ssh run with `HOME` alone in their environment, since tart keeps its VMs under the home directory. A VM does not keep the Podman machine up, and a pause of the `macos` class repairs nothing.
+A host whose configuration has a `macos` object also serves the scale set `<host>-macos`. Each of its runners runs in a VM that tart clones from `macos.image`, boots and deletes once the runner exits. The runner starts over SSH and reads its JIT configuration from standard input. tart and ssh run with `HOME` alone in their environment, since tart keeps its VMs under the home directory. A VM does not keep the Podman machine up, and a pause of the `macos` class repairs nothing. At start, the scaler adopts each VM of the class and counts it busy until tart no longer lists it. An adopted VM that tart lists as stopped holds no runner, as after a restart of the host or a failed removal: the scaler deletes it at once, frees its place and logs `runner.vm.orphan.removed`. An adopted VM that stops later is deleted the same way once two lists in a row show it stopped.
 
 [Architecture](docs/architecture.md): the runtime, the life of a job and the packages.
 
@@ -51,7 +51,7 @@ chmod +x action-runner-scaler_linux_arm64
 
 ## Service
 
-`action-runner-scaler install --config /absolute/path/config.json` writes the current user's launchd agent on macOS or systemd user unit on Linux. The command prints the service manager command for loading the unit. The `--force` flag replaces an existing unit.
+`action-runner-scaler install --config /absolute/path/config.json` writes the current user's launchd agent on macOS or systemd user unit on Linux. The command prints the service manager command for loading the unit; `start` runs it. The `--force` flag replaces an existing unit. On macOS, regenerate and reload an existing agent to apply changes to its property list.
 
 The binary and configuration paths must be absolute. On Linux, these paths cannot contain whitespace, control characters or `%`.
 
@@ -59,6 +59,61 @@ Once loaded, the unit starts the scaler at each login, so a restart of the host 
 
 - On macOS, the launchd agent sets `RunAtLoad` and `KeepAlive`. launchd restarts the scaler whenever it exits, at most once every 30 seconds.
 - On Linux, the systemd user unit is wanted by `default.target` and restarts on failure after 30 seconds. A user unit starts at boot, before any login, only when lingering is on for its user (`loginctl enable-linger <user>`).
+
+A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `runner.class.paused` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs each step as `repair.step.done` or `repair.step.failed` without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
+
+A runner that exits before it takes a job, an early exit or an idle stop, stays registered on GitHub, offline. The scaler finds it by name in its scale set, removes it and logs `runner.removed`; a failed removal logs `runner.remove.failed` and the class keeps serving. An adopted runner, and a runner that exits after the scaler was cancelled, is left to GitHub, which removes an ephemeral runner that stays offline for more than a day.
+
+Ansible provisions the service user and the configuration directories. A sync outside the scaler writes the key file that `key_file` names.
+
+## Operate
+
+Each command runs on the host, as the user who owns the service. `<config>` stands for the absolute path of the configuration file.
+
+| Task | Command | Jobs in progress |
+|---|---|---|
+| Install the service, or replace its unit | `action-runner-scaler install --config <config> [--force]` | Not affected |
+| Start the service | `action-runner-scaler start` | None run |
+| Restart the service | `action-runner-scaler restart` | Keep running |
+| Update to the latest release | `action-runner-scaler update` | Keep running |
+| Stop the service and remove its runners | `action-runner-scaler stop --config <config> --force` | Interrupted |
+| Remove the runners, service left running | `action-runner-scaler kill-all --config <config> --force` | Interrupted |
+| Print the version | `action-runner-scaler version` | Not affected |
+
+### Start
+
+`start` loads the launch agent that `install` wrote (`launchctl bootstrap`) on macOS, and starts the systemd user unit on Linux. A loaded agent is left as it is, and the command prints `already running`. Without an installed unit, the command fails and names `install`.
+
+### Restart
+
+`restart` unloads and loads the launch agent on macOS, and restarts the systemd user unit on Linux. The service must be running; otherwise the command names `start`.
+
+At a restart, the old process closes its message sessions, so it takes no new job. It stops each idle runner once GitHub has removed its registration, and leaves each busy runner running. The new process adopts the runners it finds, counts them in their class limit and releases each place when its runner exits. The launch agent sets `AbandonProcessGroup` and the systemd unit sets `KillMode=process`, so the service manager ends only the scaler process. An installed agent without `AbandonProcessGroup` ends the runners and the Podman machine with the scaler; `install --config <config> --force`, then `restart` with no job running, replaces it.
+
+### Stop
+
+`stop --config <config> --force` stops the service, waits until it has exited, then removes the runners of this host: its Podman containers and its Tart clones. Their jobs are interrupted, and GitHub reports them as failed. A stopped Podman machine stays stopped. A service that is already stopped or not installed is no error. `start` serves jobs again.
+
+`kill-all --config <config> --force` removes the same runners and leaves the service running. Base images and other workloads stay in place. `restart` serves jobs again.
+
+### Sleep and wake
+
+The scaler compares the wall clock with the monotonic clock every 30 seconds. A gap above 1 minute is a sleep of the host, and the scaler logs `host.resumed`. It stops each idle runner once GitHub has removed its registration or holds none, and leaves each busy runner running. It reads the clock of the Podman machine: a lag above 30 seconds logs `machine.clock.skewed`, and the machine restarts once no runner is busy (`machine.restarted`). A machine found stopped while runners run logs `machine.lost` and starts again. Fresh runners start after that, and `host.recovered` marks the first one online. No command is needed.
+
+### State and logs
+
+| | macOS | Linux |
+|---|---|---|
+| State and process ID | `launchctl print gui/$(id -u)/io.github.arcorbis.action-runner-scaler` | `systemctl --user status action-runner-scaler.service` |
+| Log | `~/Library/Logs/action-runner-scaler/stderr.log` | `journalctl --user -u action-runner-scaler.service` |
+
+The log holds one JSON object per line ([Logs](#logs)). The following command prints the failures of a log file, one per line:
+
+```sh
+jq -c 'select(.severity_number >= 17) | {timestamp, event_name, body, error: .attributes["exception.message"]}' ~/Library/Logs/action-runner-scaler/stderr.log
+```
+
+### Update
 
 `action-runner-scaler update [--version vX.Y.Z] [--no-restart]` replaces the running binary with a release of `arcorbis/action-runner-scaler` and restarts the service. Before it installs anything, the command checks that the user can restart the service, with the file of the launch agent or of the systemd unit and the read-only commands `launchctl print gui/<uid>/io.github.arcorbis.action-runner-scaler` (macOS) or `systemctl --user cat action-runner-scaler.service` (Linux), and installs nothing otherwise; root is refused on macOS. Without `--version`, the command installs the latest release. The command prints `already at <tag>` and changes nothing when the binary already is that release. A binary that does not carry a release tag, such as a development build, always updates.
 
@@ -70,12 +125,6 @@ The command checks the release before it installs it:
 A failed check installs nothing. The command writes the new binary next to the old one and renames it over the old one, so the old binary stays in place on any failure. The `--no-restart` flag skips the restart. The restart runs `launchctl bootout gui/<uid>/io.github.arcorbis.action-runner-scaler`, then `launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/io.github.arcorbis.action-runner-scaler.plist` on macOS, and `systemctl --user restart action-runner-scaler.service` on Linux. On macOS the restart unloads and loads the launch agent again, because launchd keeps the code requirement of the binary it loaded and refuses a replaced binary on `kickstart`.
 
 A host without network access to the GitHub API installs the release binary over the old one by hand and runs the restart command above.
-
-A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `runner.class.paused` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs each step as `repair.step.done` or `repair.step.failed` without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
-
-A runner that exits before it takes a job, an early exit or an idle stop, stays registered on GitHub, offline. The scaler finds it by name in its scale set, removes it and logs `runner.removed`; a failed removal logs `runner.remove.failed` and the class keeps serving. An adopted runner, and a runner that exits after the scaler was cancelled, is left to GitHub, which removes an ephemeral runner that stays offline for more than a day.
-
-Ansible provisions the service user and the configuration directories. A sync outside the scaler writes the key file that `key_file` names.
 
 ## Configuration
 
@@ -121,7 +170,7 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1; `macos` is refused here |
 | `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. The scaler reads it again each time it asks GitHub for a new installation token, so a rotated key needs no restart. A bad file after a good read keeps the last good key and writes one `key.file.read.failed` warning per streak of failures. Required. |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
-| `podman.machine` | optional; when set, `podman.machine_idle_delay` is required |
+| `podman.machine` | optional; when set, `podman.machine_idle_delay` is required, and every podman process uses the connection of this machine, whatever the default connection of the user is, unless `podman.environment` sets `CONTAINER_CONNECTION` or `CONTAINER_HOST` |
 | `macos` | optional; when set, the host also serves the `macos` class and every field below is required |
 | `macos.max_runners` | 1 or 2, the number of macOS VMs that Apple's licence allows at once on one Mac |
 | `macos.image` | the name of a local tart VM, cloned for each runner: letters, digits, `.`, `_` and `-` |
@@ -153,12 +202,12 @@ The `run` command writes one JSON object per line to standard error, in the Open
 - `resource`: `service.name` `action-runner-scaler`, `service.version`, `service.instance.id` drawn at start, `deployment.environment.name` `ci`, and `process.pid`. `OTEL_RESOURCE_ATTRIBUTES` (comma-separated `key=value` pairs, percent-encoded) overrides or adds keys, and `OTEL_SERVICE_NAME` overrides `service.name`. A malformed `OTEL_RESOURCE_ATTRIBUTES` stops `run` before any call to GitHub.
 - `attributes`: the variable data, a group as a dotted prefix. A line at `WARN` and above also carries `code.function.name`, `code.file.path` (relative to the repository root, or `module@version/...` for a library) and `code.line.number`.
 
-A failure carries `error.type` and `exception.type`, the dynamic Go type of the error (`*fmt.wrapError`), and `exception.stacktrace`, one line per type of its `Unwrap` chain, outermost first, each member of an `errors.Join` with its own indented chain. An error message is written, in `exception.message` and on its line of the chain, only for a type that implements `logging.SafeError`; no type does today. A trace above 256 KiB keeps its first and last lines and replaces the lines between with `[… N frames omitted …]`. A panic writes the stack of its goroutine, with the argument words of each function line removed. The other commands write their error as one line of plain text.
+A failure carries `error.type` and `exception.type`, the Go type of its root cause: the innermost error of its `Unwrap` chain, through the first member of each `errors.Join` (`*exec.ExitError`, `syscall.Errno`). `exception.message` holds the safe parts of the chain, outermost first, joined by `: `; the members of a join are joined by `; `. A safe part is the message of a type that implements `logging.SafeError`, or a fixed description of a well-known error: the process state of an `*exec.ExitError` (`exit status 125`, `signal: killed`), the text of a `syscall.Errno` (`connection refused`), the operation of an `*fs.PathError`, `*os.SyscallError`, `*net.OpError` or `*url.Error`, and the text of `context.Canceled`, `context.DeadlineExceeded`, `exec.ErrNotFound` (`executable not found`), `io.EOF`, `io.ErrUnexpectedEOF`, `fs.ErrNotExist` and `fs.ErrPermission`. No other error text is written, so no name, path, address or URL reaches the log. A chain without a safe part has no `exception.message`. A failed `podman` or `tart` command is a `logging.CommandError`: its part names the program and its subcommand words, never their arguments, and the classified cause of its error output (`connection_refused`, `clock_skew`, `network`, `registration_expired`, `machine_stopped`) follows the exit status; an unknown cause is left out. An outage of the Podman machine reads `podman ps: exit status 125: connection_refused`. `exception.stacktrace` has one line per type of the chain, outermost first, each with its safe part, each member of an `errors.Join` with its own indented chain. A trace above 256 KiB keeps its first and last lines and replaces the lines between with `[… N frames omitted …]`. A panic writes the stack of its goroutine, with the argument words of each function line removed. The other commands write their error as one line of plain text.
 
 A field without a value is left out. A runner is named by `runner.id`, the random suffix of its name, and `runner.class`: the full runner name and the `host` label appear in no line. Durations are seconds, as numbers.
 
 ```json
-{"timestamp":"2026-12-10T08:14:03.123456789Z","severity_text":"ERROR","body":"repair step failed","severity_number":17,"event_name":"repair.step.failed","resource":{"service.name":"action-runner-scaler","service.version":"v1.1.0","service.instance.id":"6f1c2a9e0b7d4c3a8e5f1d2c3b4a5968","deployment.environment.name":"ci","process.pid":4242},"attributes":{"runner.class":"small","runner.repair.step":"system_check","error.type":"*fmt.wrapError","exception.type":"*fmt.wrapError","exception.stacktrace":"*fmt.wrapError\n*exec.ExitError","code.function.name":"github.com/arcorbis/action-runner-scaler/internal/podman.(*Runtime).Repair","code.file.path":"internal/podman/repair.go","code.line.number":26}}
+{"timestamp":"2026-12-10T08:14:03.123456789Z","severity_text":"ERROR","body":"repair step failed","severity_number":17,"event_name":"repair.step.failed","resource":{"service.name":"action-runner-scaler","service.version":"v1.1.0","service.instance.id":"6f1c2a9e0b7d4c3a8e5f1d2c3b4a5968","deployment.environment.name":"ci","process.pid":4242},"attributes":{"runner.class":"small","runner.repair.step":"system_check","error.type":"*exec.ExitError","exception.type":"*exec.ExitError","exception.message":"podman system check: exit status 125: connection_refused","exception.stacktrace":"*logging.CommandError: podman system check: connection_refused\n*exec.ExitError: exit status 125","code.function.name":"github.com/arcorbis/action-runner-scaler/internal/podman.(*Runtime).Repair","code.file.path":"internal/podman/repair.go","code.line.number":26}}
 ```
 
 | Event | Level | Attributes |
@@ -176,24 +225,38 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `session.close.failed` | ERROR | `runner.class`, `error.type`, `exception.*` |
 | `listener.message` | as the library writes it | `runner.class`, `runner.scale_set.id`, and the library's attributes, under `listener.` |
 | `runner.started` | INFO | `runner.id`, `runner.class` |
+| `runner.online` | INFO after GitHub accepts the runner session | `runner.id`, `runner.class`, `runner.online.duration` |
+| `runner.offline` | WARN after two minutes without an accepted session | `runner.id`, `runner.class`, `runner.offline.duration` |
 | `runner.adopted` | INFO | `runner.id`, `runner.class` |
-| `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` |
+| `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code`, `runner.exit.cause` on WARN |
 | `runner.container.resources` | INFO | `runner.id`, `runner.class`, sample count and duration, memory minimum, peak, mean and limit in bytes, observed OOM kills, CPU time and throttled time in seconds, and minimum, maximum and mean CPU usage in cores |
-| `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session in the macOS VM |
+| `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session, `runner.exit.cause` on WARN |
+| `runner.vm.orphan.removed` | WARN | `runner.id`; written when an adopted VM that tart lists as stopped was deleted |
 | `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
 | `runner.exited` | INFO | `runner.id`, `runner.class`, `runner.duration`, `runner.busy` |
-| `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `surplus`), `runner.idle.duration` (idle only) |
-| `runner.removed` | INFO | `runner.id`, `runner.class`; written when GitHub removed the registration of a runner that exited before it took a job |
+| `runner.stopped` | INFO | `runner.id`, `runner.class`, `runner.stop.reason` (`idle`, `handover`, `surplus`, `host_resumed`), `runner.idle.duration` (idle only) |
+| `runner.stop.failed` | ERROR | `runner.id`, `runner.class`, `error.type`, `exception.*` |
+| `runner.removed` | INFO | `runner.id`, `runner.class`; written when GitHub accepts deregistration |
 | `runner.remove.failed` | ERROR | `runner.id`, `runner.class`, `error.type`, `exception.*` |
 | `runner.class.paused` | ERROR | `runner.id`, `runner.class`, `runner.early_exits`, `runner.pause.duration` |
 | `repair.step.done` | INFO | `runner.class`, `runner.repair.step` (`system_check`, `pull`) |
 | `repair.step.failed` | ERROR | `runner.class`, `runner.repair.step`, `error.type`, `exception.*` |
+| `host.recovered` | INFO | `host.recovery.duration` |
+| `host.resumed` | WARN | `host.sleep.duration` |
+| `host.recovery.failed` | ERROR | error attributes |
+| `machine.clock.skewed` | WARN | `runner.machine.clock.skew` |
+| `machine.restarted` | INFO | none |
+| `machine.lost` | WARN | `runner.machine.name`, `runner.busy.count` |
+| `machine.leftover.stopped` | WARN | `runner.machine.name`, `process.pid`; written when a `gvproxy` that an earlier start of the machine left behind was stopped before a start |
+| `machine.leftover.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*`; the start goes on |
 | `machine.started` | INFO | `runner.machine.name` |
 | `machine.kept` | INFO | `runner.machine.name` |
 | `machine.stopped` | INFO | `runner.machine.name` |
 | `machine.list.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
 | `machine.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
 | `key.file.read.failed` | WARN | `error.type`, `exception.*`; written once per streak of failed reads of `key_file`, when the scaler signs with the last good key |
+
+A skewed machine is restarted after its runners exit. Other containers keep the machine running. Podman recovery retries every 30 seconds while other containers are running.
 
 ## Observability
 
@@ -230,7 +293,7 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 | `cicd_system_errors_total` | counter | `cicd_system_component` (`listener`, `registration`, `podman`, `tart`), `error_type` (the `error.type` of the log line) |
 | `runner_scaler_build_info` | gauge, always 1 | `version` |
 
-A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` or `surplus` when the scaler stopped it for that reason, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
+A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` when the scaler stopped an idle runner, `surplus` when it retired an idle runner above the class limit, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
 
 In a container, `metrics.listen` is `0.0.0.0:<port>`, and the port is published on `127.0.0.1` of the host only.
 

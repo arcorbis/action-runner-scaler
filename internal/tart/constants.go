@@ -11,6 +11,10 @@ const (
 	removeTimeout = 2 * time.Minute
 	// pollInterval is the time between two lists of the VMs while a Wait waits.
 	pollInterval = 5 * time.Second
+	// aliveInterval is the time between two keepalive probes of SSH. After aliveCountMax probes without an answer,
+	// SSH ends the session, so that a VM that went away ends its runner within a minute.
+	aliveInterval = 15 * time.Second
+	aliveCountMax = 4
 	// stderrBytes bounds the part of an error output that an error carries.
 	stderrBytes = 512
 )

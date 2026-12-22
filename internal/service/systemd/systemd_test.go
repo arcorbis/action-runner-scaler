@@ -35,6 +35,7 @@ Description=GitHub Actions runner scaler
 ExecStart=/opt/example/scaler run --config /etc/example/config.json
 Restart=on-failure
 RestartSec=30
+KillMode=process
 NoNewPrivileges=yes
 
 [Install]

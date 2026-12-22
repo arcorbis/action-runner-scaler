@@ -107,13 +107,14 @@ func TestPlist(t *testing.T) {
 		}
 	}
 	want := map[string]any{
-		"Label":             "io.github.arcorbis.action-runner-scaler",
-		"ProgramArguments":  []string{binary, "run", "--config", config},
-		"RunAtLoad":         true,
-		"KeepAlive":         true,
-		"ThrottleInterval":  "integer 30",
-		"StandardOutPath":   filepath.Join(logDir, "stdout.log"),
-		"StandardErrorPath": filepath.Join(logDir, "stderr.log"),
+		"Label":               "io.github.arcorbis.action-runner-scaler",
+		"ProgramArguments":    []string{binary, "run", "--config", config},
+		"RunAtLoad":           true,
+		"KeepAlive":           true,
+		"AbandonProcessGroup": true,
+		"ThrottleInterval":    "integer 30",
+		"StandardOutPath":     filepath.Join(logDir, "stdout.log"),
+		"StandardErrorPath":   filepath.Join(logDir, "stderr.log"),
 	}
 	if !reflect.DeepEqual(values, want) {
 		t.Errorf("plist values = %#v, want %#v", values, want)

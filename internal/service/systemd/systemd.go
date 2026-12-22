@@ -54,6 +54,7 @@ Description=GitHub Actions runner scaler
 ExecStart=%s%s run --config %s
 Restart=on-failure
 RestartSec=30
+KillMode=process
 NoNewPrivileges=yes
 
 [Install]
