@@ -1,5 +1,32 @@
 # Changelog
 
+## [2.2.0](https://github.com/arcorbis/action-runner-scaler/compare/v2.1.1...v2.2.0) (2026-12-22)
+
+
+### Features
+
+* **cli:** add a kill-all command for managed runners ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **cli:** start and restart the service, and stop an unloaded one ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **scaler:** hand busy runners over to the new process at a restart ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **scaler:** log the cause of a runner's error exit ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **scaler:** log the sequence of actions after the host wakes ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **scaler:** warn when a runner is not online after it starts ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+
+
+### Bug Fixes
+
+* **logging:** name the cause of a failure in error logs ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **podman:** stop the network helper that an earlier start left behind ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **podman:** use the connection of the configured machine ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **scaler:** bring the runners back after the host wakes ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **scaler:** deregister an idle runner before the wake stops it ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **service:** preserve the podman machine across a scaler restart ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **tart:** end the ssh session of a vm that stops answering ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **tart:** keep the ready pipe out of the programs of the supervisor ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **tart:** kill the process group of a supervisor that fails to start ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **tart:** remove stopped clones instead of waiting on them ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+* **tart:** supervise runner sessions across scaler restarts ([837c29c](https://github.com/arcorbis/action-runner-scaler/commit/837c29ca7c8ec69505a0139eb667f869c7095428))
+
 ## [2.1.1](https://github.com/arcorbis/action-runner-scaler/compare/v2.1.0...v2.1.1) (2026-12-19)
 
 
