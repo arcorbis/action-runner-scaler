@@ -201,6 +201,8 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `machine.clock.skewed` | WARN | `runner.machine.clock.skew` |
 | `machine.restarted` | INFO | none |
 | `machine.lost` | WARN | `runner.machine.name`, `runner.busy.count` |
+| `machine.leftover.stopped` | WARN | `runner.machine.name`, `process.pid`; written when a `gvproxy` that an earlier start of the machine left behind was stopped before a start |
+| `machine.leftover.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*`; the start goes on |
 | `machine.started` | INFO | `runner.machine.name` |
 | `machine.kept` | INFO | `runner.machine.name` |
 | `machine.stopped` | INFO | `runner.machine.name` |

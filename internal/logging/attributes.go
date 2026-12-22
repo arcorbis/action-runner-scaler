@@ -29,6 +29,7 @@ const (
 	AttributeMachineClockSkew    = "runner.machine.clock.skew"
 	AttributeBusyCount           = "runner.busy.count"
 	AttributeMachineName         = "runner.machine.name"
+	AttributeLeftoverPID         = "process.pid"
 	AttributeErrorType           = "error.type"
 	AttributeExceptionType       = "exception.type"
 	AttributeExceptionMessage    = "exception.message"

@@ -74,6 +74,8 @@ type Dependencies struct {
 	TrustedMaterial func() (root.TrustedMaterial, error)
 	// Provenance replaces the Sigstore verification built from HTTPClient, APIBase and TrustedMaterial. Tests set it.
 	Provenance service.Provenance
+	// HostProcesses finds and ends the network helpers of an earlier start of the Podman machine. Nil leaves them.
+	HostProcesses podman.Processes
 	// RunCommand runs a command to completion and fails on a non-zero exit.
 	RunCommand func(ctx context.Context, name string, args ...string) error
 	// LookupEnv reads a variable of the environment of the process, such as OTEL_RESOURCE_ATTRIBUTES.
@@ -125,9 +127,10 @@ func DefaultDependencies() Dependencies {
 		RunCommand: func(ctx context.Context, name string, args ...string) error {
 			return exec.CommandContext(ctx, name, args...).Run()
 		},
-		Getuid:  os.Getuid,
-		Sleep:   sleep,
-		Version: "dev",
+		Getuid:        os.Getuid,
+		Sleep:         sleep,
+		HostProcesses: podman.HostProcesses{},
+		Version:       "dev",
 	}
 }
 

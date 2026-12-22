@@ -16,7 +16,7 @@ func (m *Machine) ClockLag(ctx context.Context, host time.Time) (time.Duration, 
 		return 0, fmt.Errorf("inspect podman machine %s: %w", m.name, err)
 	}
 	switch strings.TrimSpace(state) {
-	case "stopped":
+	case stoppedState:
 		return 0, nil
 	case runningState:
 	default:
@@ -57,11 +57,12 @@ func (m *Machine) Restart(ctx context.Context) error {
 		if _, err := m.commands.Output(ctx, "machine", "stop", m.name); err != nil {
 			return fmt.Errorf("stop podman machine %s: %w", m.name, err)
 		}
-	case "stopped":
+	case stoppedState:
 		m.cancelTimer()
 	default:
 		return fmt.Errorf("podman machine %s is %s", m.name, strings.TrimSpace(state))
 	}
+	m.stopLeftovers(ctx)
 	if _, err := m.commands.Output(ctx, "machine", "start", m.name); err != nil {
 		return fmt.Errorf("start podman machine %s: %w", m.name, err)
 	}
@@ -80,9 +81,10 @@ func (m *Machine) RecoverLost(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("inspect podman machine %s: %w", m.name, err)
 	}
-	if strings.TrimSpace(state) != "stopped" {
+	if strings.TrimSpace(state) != stoppedState {
 		return false, nil
 	}
+	m.stopLeftovers(ctx)
 	if _, err := m.commands.Output(ctx, "machine", "start", m.name); err != nil {
 		return true, fmt.Errorf("start podman machine %s: %w", m.name, err)
 	}

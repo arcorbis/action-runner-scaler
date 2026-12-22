@@ -278,6 +278,7 @@ func newPodmanRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger,
 	}
 	wrapped.Logger = logger
 	wrapped.Metrics = registry
+	wrapped.Processes = deps.HostProcesses
 	return podmanParts{runtime: wrapped, repairer: runtime}, nil
 }
 
