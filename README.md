@@ -137,7 +137,8 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
   "host": "lab-1",
   "architecture": "ARM64",
   "image": "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "classes": {"small": 4, "medium": 2, "large": 1},
+  "capacity": {"cpus": 8, "memory_gib": 16},
+  "classes": ["xsmall", "xsmall-hm", "small", "medium", "large"],
   "github_app": {"client_id": "Iv1.0123456789abcdef", "installation_id": 4242},
   "key_file": "/var/lib/example/app-key.pem",
   "podman": {
@@ -167,7 +168,9 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `host` | lowercase letters, digits and inner dashes; short enough for a runner name |
 | `architecture` | `ARM64` or `X64` |
 | `image` | `<registry>/<path>:<tag>@sha256:<64 lowercase hex>`, a tag other than `latest`; the digest comes from the release notes of `action-runners` |
-| `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1; `macos` is refused here |
+| `capacity.cpus` | the CPUs that the Podman runners take together, at least 1 |
+| `capacity.memory_gib` | the GiB of memory that the Podman runners take together, at least 1 |
+| `classes` | the list of the Podman classes the host serves, each once; they share `capacity`. A class whose single runner does not fit in `capacity` is refused, and so is `macos`. A map of class to maximum is refused. |
 | `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. The scaler reads it again each time it asks GitHub for a new installation token, so a rotated key needs no restart. A bad file after a good read keeps the last good key and writes one `key.file.read.failed` warning per streak of failures. Required. |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required, and every podman process uses the connection of this machine, whatever the default connection of the user is, unless `podman.environment` sets `CONTAINER_CONNECTION` or `CONTAINER_HOST` |

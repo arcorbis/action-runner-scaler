@@ -108,6 +108,9 @@ type Scaler struct {
 	breaker   breaker
 	// desired is the last TotalAssignedJobs seen. scaleMu guards it.
 	desired int
+	// ended counts the runners that held a job and exited since the last TotalAssignedJobs. Their jobs are done, so a
+	// wake between two messages does not start a runner for them.
+	ended atomic.Int64
 }
 
 // tracked is what the scaler knows of a counted runner.
@@ -172,6 +175,7 @@ func (s *Scaler) Scale(ctx context.Context, message Message) error {
 	}
 	if message.Assigned != nil {
 		s.desired = *message.Assigned
+		s.ended.Store(0)
 	}
 	s.markBusy(message.JobsStarted)
 	if s.recovering {
@@ -199,7 +203,7 @@ func (s *Scaler) reconcile(ctx context.Context) error {
 		return err
 	}
 	defer s.wantRunners()
-	for s.Running() < s.desired {
+	for s.Running() < s.wanted() {
 		s.wantRunners()
 		started, err := s.start(ctx)
 		if err != nil {
@@ -212,10 +216,15 @@ func (s *Scaler) reconcile(ctx context.Context) error {
 	return nil
 }
 
+// wanted is the last desired count less the jobs that ended since. The caller holds scaleMu.
+func (s *Scaler) wanted() int {
+	return max(0, s.desired-int(s.ended.Load()))
+}
+
 // wantRunners reports to the places the number of jobs that wait for a runner of the class. A paused class reports
 // none, so that it holds back no other class.
 func (s *Scaler) wantRunners() {
-	waiting := max(0, s.desired-s.Running())
+	waiting := max(0, s.wanted()-s.Running())
 	if s.breaker.isPaused(s.now()) {
 		waiting = 0
 	}
@@ -245,7 +254,7 @@ func (s *Scaler) stopIdle(ctx context.Context) error {
 	}
 	now := time.Now()
 	s.countedMu.Lock()
-	surplus := s.Running() - s.desired
+	surplus := s.Running() - s.wanted()
 	var candidates []idle
 	for name, r := range s.counted {
 		if r.stopping {
@@ -371,17 +380,27 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 		delete(s.counted, name)
 		busy, stopping := entry.busy, entry.stopping
 		s.countedMu.Unlock()
+		if busy {
+			s.ended.Add(1)
+		}
+		cancelled := ctx.Err() != nil
+		// The breaker counts an early exit before the release, which wakes the classes: a pause it starts holds
+		// back the start that the release would allow.
+		var early earlyCount
+		if !busy && !stopping && !cancelled {
+			early = s.countEarlyExit()
+		}
 		release()
 		s.logger.Info("runner exited", s.runnerAttributes(logging.EventRunnerExited, name,
 			logging.Seconds(logging.AttributeDuration, time.Since(entry.started)),
 			slog.Bool(logging.AttributeBusy, busy))...)
-		s.metrics.RunnerExited(s.config.Class.Name, exitReason(busy, stopping, ctx.Err() != nil))
-		if busy || ctx.Err() != nil {
+		s.metrics.RunnerExited(s.config.Class.Name, exitReason(busy, stopping, cancelled))
+		if busy || cancelled {
 			return
 		}
 		s.remove(ctx, name)
 		if !stopping {
-			s.earlyExit(ctx, name)
+			s.earlyExit(ctx, name, early)
 		}
 	}()
 }
