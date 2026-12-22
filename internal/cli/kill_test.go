@@ -36,10 +36,13 @@ func TestKillAllRequiresForce(t *testing.T) {
 func TestKillAllStopsOnlyRunnersOfTheConfiguredHost(t *testing.T) {
 	small := hostLabel + "-small-abc01234"
 	medium := hostLabel + "-medium-abc01234"
+	// The configuration does not list xsmall-hm: a runner of a class no longer served is removed too.
+	unlisted := hostLabel + "-xsmall-hm-abc01234"
 	mac := hostLabel + "-macos-abc01234"
 	pod := newFakePodman(map[runner.ClassName][]string{
-		"small":  {small, "other-host-small-abc01234", hostLabel + "-small-backup", hostLabel + "-small-abcdefgh", hostLabel + "-small-abc01234-copy"},
-		"medium": {medium},
+		"small":     {small, "other-host-small-abc01234", hostLabel + "-small-backup", hostLabel + "-small-abcdefgh", hostLabel + "-small-abc01234-copy"},
+		"medium":    {medium},
+		"xsmall-hm": {unlisted},
 	})
 	base := hostLabel + "-macos-ffffffff"
 	vm := &runnertest.Runtime{Leftovers: []string{mac, base, hostLabel + "-macos-base"}}
@@ -62,13 +65,13 @@ func TestKillAllStopsOnlyRunnersOfTheConfiguredHost(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "stop small runner abc01234") || strings.Contains(err.Error(), "private backend detail") {
 		t.Fatalf("error = %v, want the failed runner without backend details", err)
 	}
-	if got := pod.Stopped(); !slices.Equal(got, []string{small, medium}) {
+	if got := pod.Stopped(); !slices.Equal(got, []string{unlisted, small, medium}) {
 		t.Fatalf("Podman removed %v, want only this host's runners", got)
 	}
 	if got := vm.Stopped(); !slices.Equal(got, []string{mac}) {
 		t.Fatalf("Tart removed %v, want only the runner clone", got)
 	}
-	if got := out.String(); got != "Stopped 2 runners\n" {
+	if got := out.String(); got != "Stopped 3 runners\n" {
 		t.Fatalf("output = %q, want the number of successful removals", got)
 	}
 }

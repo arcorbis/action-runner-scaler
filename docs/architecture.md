@@ -1,6 +1,6 @@
 # Architecture
 
-`action-runner-scaler` is one Go binary. `run` serves one scale set per size class of a host, and starts one ephemeral runner per job that GitHub assigns to it.
+`action-runner-scaler` is one Go binary. `run` serves one scale set per size class of a host, and starts one ephemeral runner per job that GitHub assigns to it. The container classes of a host share one budget of CPUs and memory.
 
 ## Runtime
 
@@ -10,7 +10,7 @@ flowchart LR
     scaler["action-runner-scaler run"]
     keyfile["App key file"]
     config["Configuration file"]
-    podman["Podman<br/>machine and containers<br/>small, medium, large"]
+    podman["Podman<br/>machine and containers<br/>xsmall to xlarge"]
     tart["tart<br/>macOS VMs<br/>macos"]
     collector["Metrics collector"]
   end
@@ -43,6 +43,7 @@ flowchart LR
 
 - The configuration file holds identifiers and paths. `key_file` names the file that holds the private key of the GitHub App. The scaler reads the file again each time it asks GitHub for a new installation token. A bad file after a good read keeps the last good key and logs one warning.
 - Each class has its own scale set, named after the host and the class, and its own listener goroutine. An error in one class stops every class.
+- The container classes take their runners from one allocator, which holds the `capacity` of the configuration. The `macos` class has a pool of `macos.max_runners` places of its own.
 - With a `metrics` object in the configuration, `run` serves Prometheus metrics on the address it names. A collector on the same host scrapes them.
 
 ## A job, from waiting to done
@@ -55,7 +56,7 @@ sequenceDiagram
   box rgba(255,107,26,0.12) action-runner-scaler
     participant listener as Listener
     participant scaler as Scaler
-    participant pool as Pool
+    participant allocator as Allocator
   end
   box rgba(255,107,26,0.06) Host
     participant runtime as Podman or tart
@@ -65,16 +66,19 @@ sequenceDiagram
   listener->>scaler: Scale(message)
   scaler->>github: acquire the jobs
   scaler->>scaler: mark busy, stop surplus idle runners
-  scaler->>pool: take a place of the class
+  scaler->>allocator: report the waiting jobs, ask for a runner of the class
   scaler->>github: JIT configuration for a unique name
   scaler->>runtime: start one runner
   runtime->>github: the runner takes one job, then exits
   runtime-->>scaler: exited
-  scaler->>pool: release the place
+  scaler->>allocator: free its CPUs and memory
+  allocator-->>scaler: wake every class
   scaler->>github: remove the registration if no job was taken
 ```
 
 - A runner that exits without a job, when the scaler did not stop it, counts as an early exit. Three early exits pause the class and repair the runtime. The pause doubles at each new pause, up to 30 minutes.
+- The allocator grants a runner when the best set of waiting jobs that fits in the free budget holds a job of the class: a two-dimensional knapsack whose value grows with the size and the wait of each job. Once the oldest job has waited 5 minutes, only its class may start a runner.
+- A release, a grant or a change of demand wakes every container class, so a job of one class starts as soon as another class frees the budget.
 - At start, the scaler adopts the containers of its class left by a previous run and stops their surplus.
 
 ## Packages
@@ -105,6 +109,7 @@ flowchart TB
   scaler --> logging
   metrics --> runner
   metrics --> logging
+  runner --> logging
 
   classDef entryNode fill:#F8EDD3,stroke:#B98A3C,color:#14233D
   classDef coreNode fill:#FFE9DB,stroke:#FF6B1A,color:#14233D
@@ -121,7 +126,7 @@ flowchart TB
 | `credentials` | The App key from a file, and the JWT of the App signed with it |
 | `github` | Client, scale sets, message sessions, listeners and runner registrations |
 | `scaler` | One runner per assigned job, idle stop, early-exit pause |
-| `runner` | Size classes, unique names, the pool of places and the runtime interface |
+| `runner` | Size classes, unique names, the allocator of the shared CPUs and memory, the pool of macOS places and the runtime interface |
 | `podman` | Runner containers and the Podman machine |
 | `tart` | Disposable macOS VMs |
 | `service` | The shared install and update flow, and the dispatch on the operating system |

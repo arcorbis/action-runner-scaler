@@ -42,6 +42,11 @@ const (
 	AttributeJobResult           = "cicd.pipeline.task.run.result"
 	AttributeJobQueueDuration    = "job.queue.duration"
 	AttributeJobDuration         = "job.duration"
+	AttributeCapacityGranted     = "runner.capacity.granted"
+	AttributeCapacityReason      = "runner.capacity.reason"
+	AttributeCapacityFreeCPUs    = "runner.capacity.cpus.free"
+	AttributeCapacityFreeMemory  = "runner.capacity.memory.free"
+	AttributeCapacityWait        = "runner.capacity.wait.duration"
 )
 
 // The values of runner.stop.reason.

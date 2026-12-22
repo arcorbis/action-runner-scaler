@@ -9,7 +9,8 @@ import (
 // ErrFull is the error of a class whose places are all taken.
 var ErrFull = errors.New("no free place")
 
-// Pool counts the runners of each size class against the maximum of the class.
+// Pool counts the runners of each class against a fixed maximum of the class. It serves the macos class, whose
+// VMs share no budget with the containers.
 type Pool struct {
 	places map[ClassName]*places
 }
@@ -37,6 +38,9 @@ func NewPool(limits map[ClassName]int) (*Pool, error) {
 	}
 	return pool, nil
 }
+
+// Want does nothing: the places of a class do not depend on the jobs that wait.
+func (p *Pool) Want(ClassName, int) {}
 
 // TryAcquire takes a place in the class without waiting and returns the function that gives it back.
 // A full class fails with an error wrapping ErrFull.

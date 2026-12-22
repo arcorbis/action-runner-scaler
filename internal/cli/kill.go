@@ -40,8 +40,9 @@ func killAll(ctx context.Context, command string, args []string, deps Dependenci
 		}
 	}
 	// Include leftover Linux runners whose class was removed from the current configuration.
+	cfg.Classes = nil
 	for _, class := range runner.Classes() {
-		cfg.Classes[class.Name] = 1
+		cfg.Classes = append(cfg.Classes, class.Name)
 	}
 	logger := slog.New(slog.DiscardHandler)
 	var backends []backend

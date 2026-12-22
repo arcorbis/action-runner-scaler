@@ -51,9 +51,19 @@ func TestMain(m *testing.M) {
 	podmantest.Main(m)
 }
 
-// writeConfig writes a configuration file with key_file at keyPath, the given classes and an optional podman machine.
+// writeConfig writes a configuration file with key_file at keyPath, an optional podman machine, and the classes
+// given with a number of runners each: the capacity is what that many runners of every class take together.
 func writeConfig(t *testing.T, keyPath string, classes map[string]int, machine string) string {
 	t.Helper()
+	var names []string
+	capacity := runner.Capacity{}
+	for _, class := range runner.Classes() {
+		if count, ok := classes[string(class.Name)]; ok {
+			names = append(names, string(class.Name))
+			capacity.CPUs += count * class.CPUs
+			capacity.MemoryGiB += count * class.MemoryMiB / 1024
+		}
+	}
 	podman := map[string]any{"path": "/opt/invented/podman", "environment": []string{"PATH=/invented"}}
 	if machine != "" {
 		podman["machine"] = machine
@@ -65,7 +75,8 @@ func writeConfig(t *testing.T, keyPath string, classes map[string]int, machine s
 		"host":              hostLabel,
 		"architecture":      "ARM64",
 		"image":             runnerImage,
-		"classes":           classes,
+		"capacity":          map[string]int{"cpus": capacity.CPUs, "memory_gib": capacity.MemoryGiB},
+		"classes":           names,
 		"github_app":        map[string]any{"client_id": "Iv1.invented", "installation_id": 7},
 		"key_file":          keyPath,
 		"podman":            podman,
@@ -349,11 +360,12 @@ func TestTwoClasses(t *testing.T) {
 		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &stderr) }()
 		synctest.Wait()
 
-		if l := h.listener(11); l == nil || l.config.MaxRunners != 2 || l.config.ScaleSetID != 11 {
-			t.Errorf("small listener = %+v, want scale set 11 with maximum 2", l)
+		// The capacity of 13 CPUs and 26 GiB holds 6 small runners alone, or 4 medium runners alone.
+		if l := h.listener(11); l == nil || l.config.MaxRunners != 6 || l.config.ScaleSetID != 11 {
+			t.Errorf("small listener = %+v, want scale set 11 with maximum 6", l)
 		}
-		if l := h.listener(12); l == nil || l.config.MaxRunners != 3 || l.config.ScaleSetID != 12 {
-			t.Errorf("medium listener = %+v, want scale set 12 with maximum 3", l)
+		if l := h.listener(12); l == nil || l.config.MaxRunners != 4 || l.config.ScaleSetID != 12 {
+			t.Errorf("medium listener = %+v, want scale set 12 with maximum 4", l)
 		}
 		if h.listener(13) != nil {
 			t.Error("a listener runs for a class the host does not serve")
@@ -781,16 +793,20 @@ func TestAClassIssuesTheConfigurationsOfItsScaleSetAndRepairsItsStorage(t *testi
 		done := make(chan error, 1)
 		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{}) }()
 		synctest.Wait()
-		// Three runners exit before they take a job: the class pauses and its storage is repaired.
-		h.podman.ExitAll()
-		synctest.Wait()
+		// The runners exit before they take a job, and each release starts a runner again, until three early exits
+		// pause the class and its storage is repaired.
+		for range 4 {
+			h.podman.ExitAll()
+			synctest.Wait()
+		}
 		cancel()
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
 
-		if got := h.client.ScaleSetIDs(); !slices.Equal(got, []int{12, 12, 12}) {
-			t.Errorf("JIT configuration scale set IDs = %v, want [12 12 12]", got)
+		got := h.client.ScaleSetIDs()
+		if len(got) < 3 || slices.ContainsFunc(got, func(id int) bool { return id != 12 }) {
+			t.Errorf("JIT configuration scale set IDs = %v, want 3 or more, all 12", got)
 		}
 		if got := h.podman.Images(); !slices.Equal(got, []string{runnerImage}) {
 			t.Errorf("repaired images = %q, want [%s]", got, runnerImage)
@@ -1236,4 +1252,97 @@ func TestHandoverStopsOnlyAfterSessionCloseAndDeregistration(t *testing.T) {
 			})
 		})
 	}
+}
+
+// classesStarted returns the class of each runner started, in order.
+func (p *fakePodman) classesStarted() []runner.ClassName {
+	var classes []runner.ClassName
+	for _, request := range p.Requests() {
+		classes = append(classes, request.Class.Name)
+	}
+	return classes
+}
+
+// assign is the Run of a listener that, once after is closed, reports the number of jobs assigned and waits.
+func assign(jobs int, after <-chan struct{}) func(context.Context, listener.Scaler) error {
+	return func(ctx context.Context, scaler listener.Scaler) error {
+		<-after
+		message := &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: jobs}}
+		if err := scaler.Scale(ctx, message); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+}
+
+func TestARunnerExitInOneClassStartsTheWaitingJobOfAnother(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness()
+		now := make(chan struct{})
+		close(now)
+		mediumJob := make(chan struct{})
+		h.behaviour[11] = assign(2, now)
+		h.behaviour[12] = assign(1, mediumJob)
+		// The capacity of 5 CPUs and 10 GiB holds two small runners, or one small and one medium runner.
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1, "medium": 1}, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{}) }()
+		synctest.Wait()
+		close(mediumJob)
+		synctest.Wait()
+		if got := h.podman.classesStarted(); !slices.Equal(got, []runner.ClassName{"small", "small"}) {
+			t.Errorf("classes started = %v, want two small runners and no room for the medium one", got)
+		}
+		h.podman.Exit(0)
+		synctest.Wait()
+		if got := h.podman.classesStarted(); !slices.Equal(got, []runner.ClassName{"small", "small", "medium"}) {
+			t.Errorf("classes started = %v after the exit of a small runner, want the medium runner", got)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		h.podman.ExitAll()
+		synctest.Wait()
+	})
+}
+
+func TestAFailedStartAfterAWakeStopsTheRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness()
+		failure := errors.New("invented run failure")
+		h.podman.Fail = func(request runner.Request) error {
+			if request.Class.Name == "medium" {
+				return failure
+			}
+			return nil
+		}
+		now := make(chan struct{})
+		close(now)
+		mediumJob := make(chan struct{})
+		h.behaviour[11] = assign(2, now)
+		h.behaviour[12] = assign(1, mediumJob)
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1, "medium": 1}, "")
+		done := make(chan error, 1)
+		go func() {
+			done <- cli.Run(context.Background(), []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
+		}()
+		synctest.Wait()
+		close(mediumJob)
+		synctest.Wait()
+		h.podman.Exit(0)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, failure) || !strings.Contains(err.Error(), "medium") {
+				t.Errorf("Run = %v, want the failure of the medium start", err)
+			}
+		default:
+			t.Error("the run goes on after a failed start")
+		}
+		h.podman.ExitAll()
+		synctest.Wait()
+	})
 }
