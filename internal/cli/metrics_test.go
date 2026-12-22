@@ -173,6 +173,7 @@ func TestARunWithoutAMetricsObjectServesNoMetrics(t *testing.T) {
 func TestARunServesTheMetricsOfItsClasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newMetricsRun()
+		// The capacity of 13 CPUs and 26 GiB holds 6 small runners alone, or 4 medium runners alone.
 		path := writeMacOSConfig(t, writeKey(t, 0o600), map[string]int{"small": 2, "medium": 3}, machineName)
 		r.start(withFields(t, path, map[string]any{"metrics": map[string]any{"listen": metricsAddress}}))
 		synctest.Wait()
@@ -187,8 +188,8 @@ runner_scaler_build_info{version="1.2.3"} 1
 # HELP runner_scaler_max_runners Largest number of runners of the class at once.
 # TYPE runner_scaler_max_runners gauge
 runner_scaler_max_runners{runner_class="macos"} 2
-runner_scaler_max_runners{runner_class="medium"} 3
-runner_scaler_max_runners{runner_class="small"} 2
+runner_scaler_max_runners{runner_class="medium"} 4
+runner_scaler_max_runners{runner_class="small"} 6
 # HELP runner_scaler_class_paused 1 while the class is paused after repeated early exits, 0 otherwise.
 # TYPE runner_scaler_class_paused gauge
 runner_scaler_class_paused{runner_class="macos"} 0

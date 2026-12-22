@@ -22,6 +22,10 @@ type resourceSample struct {
 	memory, peak   uint64
 	cpu, throttled uint64
 	oomKills       uint64
+	// workingSet is memory minus the inactive file cache of memory.stat; hasWorkingSet is false when memory.stat
+	// gave no inactive_file.
+	workingSet    uint64
+	hasWorkingSet bool
 }
 
 // readResourceSample reads the cgroup inside the runner, including through Podman's remote API.
@@ -29,7 +33,8 @@ type resourceSample struct {
 func (r *Runtime) readResourceSample(ctx context.Context, name string) (resourceSample, bool) {
 	ctx, cancel := context.WithTimeout(ctx, resourceSampleTimeout)
 	defer cancel()
-	output, err := r.output(ctx, "exec", "--", name, "/bin/cat", cgroupPath+"memory.current", cgroupPath+"memory.peak", cgroupPath+"cpu.stat", cgroupPath+"memory.events")
+	output, err := r.output(ctx, "exec", "--", name, "/bin/cat", cgroupPath+"memory.current", cgroupPath+"memory.peak", cgroupPath+"cpu.stat", cgroupPath+"memory.events",
+		cgroupPath+"memory.stat")
 	if err != nil {
 		return resourceSample{}, false
 	}
@@ -55,20 +60,26 @@ func parseResourceSample(at time.Time, output string) (resourceSample, bool) {
 	cpu, hasCPU := values["usage_usec"]
 	throttled, hasThrottle := values["throttled_usec"]
 	oomKills, hasOOM := values["oom_kill"]
-	return resourceSample{at: at, memory: memory, peak: peak, cpu: cpu, throttled: throttled, oomKills: oomKills},
-		memoryErr == nil && peakErr == nil && hasCPU && hasThrottle && hasOOM
+	sample := resourceSample{at: at, memory: memory, peak: peak, cpu: cpu, throttled: throttled, oomKills: oomKills}
+	if inactiveFile, ok := values["inactive_file"]; ok {
+		sample.workingSet = memory - min(inactiveFile, memory)
+		sample.hasWorkingSet = true
+	}
+	return sample, memoryErr == nil && peakErr == nil && hasCPU && hasThrottle && hasOOM
 }
 
 type resourceWindow struct {
-	usage      runner.ContainerResources
-	previous   resourceSample
-	memoryArea float64
+	usage          runner.ContainerResources
+	previous       resourceSample
+	memoryArea     float64
+	workingSetArea float64
 }
 
 func (w *resourceWindow) add(sample resourceSample) {
 	u := &w.usage
 	if u.Samples == 0 {
 		u.MemoryMinBytes = sample.memory
+		u.WorkingSetKnown = sample.hasWorkingSet
 	} else {
 		elapsed := sample.at.Sub(w.previous.at)
 		if elapsed <= 0 || sample.cpu < w.previous.cpu || sample.throttled < w.previous.throttled {
@@ -87,6 +98,16 @@ func (w *resourceWindow) add(sample resourceSample) {
 		u.CPUMeanCores = u.CPUSeconds / u.Window.Seconds()
 		w.memoryArea += (float64(w.previous.memory) + float64(sample.memory)) / 2 * elapsed.Seconds()
 		u.MemoryMeanBytes = w.memoryArea / u.Window.Seconds()
+		u.WorkingSetKnown = u.WorkingSetKnown && sample.hasWorkingSet
+		if u.WorkingSetKnown {
+			w.workingSetArea += (float64(w.previous.workingSet) + float64(sample.workingSet)) / 2 * elapsed.Seconds()
+			u.WorkingSetMeanBytes = w.workingSetArea / u.Window.Seconds()
+		}
+	}
+	if u.WorkingSetKnown {
+		u.WorkingSetPeakBytes = max(u.WorkingSetPeakBytes, sample.workingSet)
+	} else {
+		u.WorkingSetPeakBytes, u.WorkingSetMeanBytes = 0, 0
 	}
 	u.MemoryMinBytes = min(u.MemoryMinBytes, sample.memory)
 	u.MemoryPeakBytes = max(u.MemoryPeakBytes, sample.peak, sample.memory)
@@ -130,6 +151,9 @@ func (r *Runtime) reportResources(request runner.Request, usage runner.Container
 		slog.Uint64("runner.container.memory.limit", usage.MemoryLimitBytes),
 		slog.Uint64("runner.container.memory.oom_kills", usage.OOMKills),
 	}
+	if usage.WorkingSetKnown {
+		attributes = append(attributes, slog.Uint64("runner.container.memory.working_set.peak", usage.WorkingSetPeakBytes))
+	}
 	if usage.Samples > 1 {
 		attributes = append(attributes,
 			slog.Float64("runner.container.memory.mean", usage.MemoryMeanBytes),
@@ -139,6 +163,9 @@ func (r *Runtime) reportResources(request runner.Request, usage runner.Container
 			slog.Float64("container.cpu.usage", usage.CPUMeanCores),
 			slog.Float64("runner.container.cpu.throttled.duration", usage.CPUThrottledSeconds),
 		)
+		if usage.WorkingSetKnown {
+			attributes = append(attributes, slog.Float64("runner.container.memory.working_set.mean", usage.WorkingSetMeanBytes))
+		}
 	}
 	r.logger().LogAttrs(context.Background(), slog.LevelInfo, "runner container resources recorded", attributes...)
 	recorderOr(r.Metrics).ContainerResources(request.Class.Name, usage)

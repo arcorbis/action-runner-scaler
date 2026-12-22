@@ -68,15 +68,27 @@ func (s *Scaler) now() time.Time {
 	return time.Now()
 }
 
-// earlyExit handles the exit of a runner that took no job and that the scaler did not stop.
-func (s *Scaler) earlyExit(ctx context.Context, name string) {
+// earlyCount is what the breaker decided on an early exit.
+type earlyCount struct {
+	count  int
+	pause  time.Duration
+	paused bool
+}
+
+// countEarlyExit counts an early exit, which may pause the class.
+func (s *Scaler) countEarlyExit() earlyCount {
 	count, pause, paused := s.breaker.failed(s.now())
-	if !paused {
+	return earlyCount{count: count, pause: pause, paused: paused}
+}
+
+// earlyExit logs the pause that an early exit started, and repairs the runtime.
+func (s *Scaler) earlyExit(ctx context.Context, name string, early earlyCount) {
+	if !early.paused {
 		return
 	}
 	s.logger.Error("class paused after repeated early exits", s.runnerAttributes(logging.EventRunnerClassPaused, name,
-		slog.Int(logging.AttributeEarlyExits, count),
-		logging.Seconds(logging.AttributePauseDuration, pause))...)
+		slog.Int(logging.AttributeEarlyExits, early.count),
+		logging.Seconds(logging.AttributePauseDuration, early.pause))...)
 	s.repair(context.WithoutCancel(ctx))
 }
 

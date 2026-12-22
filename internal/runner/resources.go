@@ -13,6 +13,12 @@ type ContainerResources struct {
 	MemoryLimitBytes uint64
 	OOMKills         uint64
 
+	// WorkingSetKnown reports whether every sample read the working set: the memory in use minus the inactive file
+	// cache, which the kernel reclaims first. WorkingSetPeakBytes is the largest sampled value.
+	WorkingSetKnown     bool
+	WorkingSetPeakBytes uint64
+	WorkingSetMeanBytes float64
+
 	CPUSeconds          float64
 	CPUMinCores         float64
 	CPUMaxCores         float64

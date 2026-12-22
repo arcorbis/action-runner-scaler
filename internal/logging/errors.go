@@ -47,6 +47,15 @@ func Error(err error) slog.Attr {
 	return slog.Attr{Value: slog.GroupValue(attributes...)}
 }
 
+// Message returns the safe parts of the chain of err, outermost first, joined by ": ": the value of
+// exception.message. It is empty when the chain has no safe part.
+func Message(err error) string {
+	if err == nil {
+		return ""
+	}
+	return strings.Join(appendMessage(nil, err), ": ")
+}
+
 // ErrorType returns the Go type of the root cause of err, the value of error.type.
 // The root cause is the innermost error of the Unwrap chain; a join leads to its first member.
 func ErrorType(err error) string {

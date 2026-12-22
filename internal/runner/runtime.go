@@ -46,3 +46,9 @@ type Runtime interface {
 	// List returns the names of the runners of a size class, running or not.
 	List(ctx context.Context, class ClassName) ([]string, error)
 }
+
+// DeadLister is a Runtime that can name the runners of a size class that no longer run. Their containers or VMs
+// are left behind by a crash or a failed start, and never take a job.
+type DeadLister interface {
+	ListDead(ctx context.Context, class ClassName) ([]string, error)
+}

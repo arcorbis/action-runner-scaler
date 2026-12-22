@@ -17,6 +17,7 @@ func TestRunnerExitCauseFromTheOutputTail(t *testing.T) {
 		{"token not yet valid", logging.ExitClockSkew},
 		{"network is unreachable", logging.ExitNetwork},
 		{"registration token has expired", logging.ExitRegistrationExpired},
+		{`Error: getting container from store "781163720c85": container not known`, logging.ExitContainerNotKnown},
 		{"unrecognized failure", logging.ExitUnknown},
 		{"connection refused" + strings.Repeat("x", 4096), logging.ExitUnknown},
 		{strings.Repeat("x", 4096) + "connection refused", logging.ExitConnectionRefused},

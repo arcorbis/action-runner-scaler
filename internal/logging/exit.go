@@ -14,7 +14,9 @@ const (
 	ExitNetwork             ExitCause = "network"
 	ExitRegistrationExpired ExitCause = "registration_expired"
 	ExitMachineStopped      ExitCause = "machine_stopped"
-	ExitUnknown             ExitCause = "unknown"
+	// ExitContainerNotKnown is a container that Podman lists but whose storage it cannot find.
+	ExitContainerNotKnown ExitCause = "container_not_known"
+	ExitUnknown           ExitCause = "unknown"
 )
 
 // ExitOutput keeps only the tail of a runner process's combined output.
@@ -49,6 +51,8 @@ func (o *ExitOutput) Cause() ExitCause {
 	case strings.Contains(text, "registration token has expired"), strings.Contains(text, "registration token expired"),
 		strings.Contains(text, "jit configuration expired"):
 		return ExitRegistrationExpired
+	case strings.Contains(text, "container not known"):
+		return ExitContainerNotKnown
 	case strings.Contains(text, "connection refused"):
 		return ExitConnectionRefused
 	case strings.Contains(text, "network is unreachable"), strings.Contains(text, "connection timed out"),

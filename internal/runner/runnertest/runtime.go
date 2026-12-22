@@ -19,6 +19,8 @@ type Runtime struct {
 	Leftovers []string
 	ListErr   error
 	OnList    func(runner.ClassName) ([]string, error)
+	// Dead is what ListDead returns for every class.
+	Dead []string
 	// WaitErr and StopErr fail Wait and Stop for a name.
 	WaitErr map[string]error
 	StopErr map[string]error
@@ -91,6 +93,13 @@ func (f *Runtime) List(_ context.Context, class runner.ClassName) ([]string, err
 		return nil, f.ListErr
 	}
 	return slices.Clone(f.Leftovers), nil
+}
+
+// ListDead returns the dead names.
+func (f *Runtime) ListDead(context.Context, runner.ClassName) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.Dead), nil
 }
 
 // Requests returns the requests of the successful runs, in order.

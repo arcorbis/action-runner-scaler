@@ -108,6 +108,19 @@ func (m *Machine) List(ctx context.Context, class runner.ClassName) ([]string, e
 	return m.inner.List(ctx, class)
 }
 
+// ListDead ensures the machine runs, then lists the containers of the class that do not run.
+// An inner runtime that cannot list them reports none.
+func (m *Machine) ListDead(ctx context.Context, class runner.ClassName) ([]string, error) {
+	lister, ok := m.inner.(runner.DeadLister)
+	if !ok {
+		return nil, nil
+	}
+	if err := m.ensureIdleBound(ctx); err != nil {
+		return nil, err
+	}
+	return lister.ListDead(ctx, class)
+}
+
 // acquire ensures the machine runs and counts one container, so that no idle timer stops it before the container exists.
 func (m *Machine) acquire(ctx context.Context) error {
 	m.mu.Lock()

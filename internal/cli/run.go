@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -119,15 +120,12 @@ func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, log
 	if err != nil {
 		return err
 	}
-	limits := make(map[runner.ClassName]int, len(backends))
+	if err := placeBackends(backends, cfg, logger); err != nil {
+		return err
+	}
 	classes := make([]runner.Class, 0, len(backends))
 	for _, b := range backends {
-		limits[b.class.Name] = b.maximum
 		classes = append(classes, b.class)
-	}
-	pool, err := runner.NewPool(limits)
-	if err != nil {
-		return err
 	}
 	client, err := newClient(cfg, deps, logger)
 	if err != nil {
@@ -175,8 +173,29 @@ func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, log
 	}()
 	defer func() { stopWatch(); <-done }()
 	return serve(ctx, logger, backends, func(ctx context.Context, b backend) error {
-		return serveClass(ctx, b, sets[b.class.Name], cfg, deps, client, pool, logger, registry, rec)
+		return serveClass(ctx, b, sets[b.class.Name], cfg, deps, client, logger, registry, rec)
 	})
+}
+
+// placeBackends gives the container classes one allocator of the capacity, and the macos class a pool of its own.
+func placeBackends(backends []backend, cfg config.Config, logger *slog.Logger) error {
+	allocator, err := runner.NewAllocator(runner.AllocatorConfig{Capacity: cfg.Capacity, Classes: cfg.Classes, Logger: logger})
+	if err != nil {
+		return err
+	}
+	for i := range backends {
+		b := &backends[i]
+		if b.class.Backend == runner.BackendPodman {
+			b.places, b.subscribe = allocator, allocator.Subscribe
+			continue
+		}
+		pool, err := runner.NewPool(map[runner.ClassName]int{b.class.Name: b.maximum})
+		if err != nil {
+			return err
+		}
+		b.places = pool
+	}
+	return nil
 }
 
 // newClient builds the GitHub client. It asks a provider that reads key_file again at each App token.
@@ -198,8 +217,13 @@ func readKey(cfg config.Config, deps Dependencies) error {
 // backend is how one class of the host runs its runners.
 type backend struct {
 	class runner.Class
-	// maximum is the number of runners of the class at once.
+	// maximum is the number of runners of the class at once: what the capacity holds of a container class alone,
+	// or macos.max_runners.
 	maximum int
+	// places grants the runners of the class. subscribe, nil for the macos class, signals each change of the shared
+	// budget, after which the class tries again to start the runners its jobs wait for.
+	places    scaler.Places
+	subscribe func() (<-chan struct{}, func())
 	// image is what each runner starts from: a container image, or the local tart VM of the macos class.
 	image   string
 	runtime runner.Runtime
@@ -228,9 +252,9 @@ func newBackends(cfg config.Config, deps Dependencies, logger *slog.Logger, regi
 func backendsWithPodman(cfg config.Config, deps Dependencies, logger *slog.Logger, registry *metrics.Registry, containers podmanParts) ([]backend, error) {
 	var backends []backend
 	for _, class := range runner.Classes() {
-		if maximum, ok := cfg.Classes[class.Name]; ok {
+		if slices.Contains(cfg.Classes, class.Name) {
 			backends = append(backends, backend{
-				class: class, maximum: maximum, image: cfg.Image,
+				class: class, maximum: cfg.Capacity.Holds(class), image: cfg.Image,
 				runtime: containers.runtime, repairer: containers.repairer,
 			})
 		}
@@ -316,7 +340,7 @@ const retireBudget = 12 * time.Second
 
 // serveClass runs the listener of one class. Its session closes after the listener returned, with a context that outlives the cancel.
 // registry is nil without a metrics object.
-func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.Config, deps Dependencies, client github.Client, pool *runner.Pool, logger *slog.Logger, registry *metrics.Registry, rec *recovery) error {
+func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.Config, deps Dependencies, client github.Client, logger *slog.Logger, registry *metrics.Registry, rec *recovery) error {
 	class := b.class
 	scaleSetID := set.ID
 	session, err := client.MessageSessionClient(ctx, scaleSetID, cfg.Host)
@@ -364,7 +388,7 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 		Runtime:       b.runtime,
 		Repairer:      b.repairer,
 		Metrics:       registry,
-		Places:        pool,
+		Places:        b.places,
 		IdleDelay:     cfg.RunnerIdleDelay,
 		Logger:        logger,
 		Online:        func(started time.Time) { rec.online(string(class.Name), started) },
@@ -382,10 +406,48 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 		return err
 	}
 	defer rec.remove(scale)
+	listenCtx, stopListening := context.WithCancelCause(ctx)
+	defer stopListening(nil)
+	if b.subscribe != nil {
+		defer wakeOnChange(listenCtx, scale, b.subscribe, stopListening, logger)()
+	}
 	logger.Info("serving the scale set", logging.Event(logging.EventScaleSetServing),
 		slog.String(logging.AttributeClass, string(class.Name)),
 		slog.Int(logging.AttributeScaleSetID, scaleSetID),
 		slog.String(logging.AttributeScaleSetLabels, strings.Join(set.Labels, ",")),
 		slog.Int(logging.AttributeScaleSetMaxRunners, maximum))
-	return listening.Run(ctx, github.Messages{Scaler: scale})
+	err = listening.Run(listenCtx, github.Messages{Scaler: scale})
+	if cause := context.Cause(listenCtx); ctx.Err() == nil && cause != nil && !errors.Is(cause, context.Canceled) {
+		return cause
+	}
+	return err
+}
+
+// wakeOnChange reconciles the scaler at each signal of subscribe until ctx ends, so that a job of the class starts
+// as soon as the shared budget allows it, without a message of its own scale set. A failed wake ends the class
+// through fail, as a failed message does. It returns the function that stops it and waits for its end.
+func wakeOnChange(ctx context.Context, scale *scaler.Scaler, subscribe func() (<-chan struct{}, func()), fail context.CancelCauseFunc, logger *slog.Logger) func() {
+	wakes, unsubscribe := subscribe()
+	ctx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer logging.Recover(logger)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wakes:
+				if err := scale.Wake(ctx); err != nil && ctx.Err() == nil {
+					fail(fmt.Errorf("start the runners after a change of the capacity: %w", err))
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		stop()
+		<-done
+		unsubscribe()
+	}
 }

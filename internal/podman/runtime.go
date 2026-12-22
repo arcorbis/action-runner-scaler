@@ -164,13 +164,29 @@ func (r *Runtime) List(ctx context.Context, class runner.ClassName) ([]string, e
 	if err != nil {
 		return nil, fmt.Errorf("list containers of class %s: %w", class, err)
 	}
-	var names []string
+	return names(output), nil
+}
+
+// names returns the non-empty lines of a podman output.
+func names(output string) []string {
+	var found []string
 	for _, line := range strings.Split(output, "\n") {
 		if name := strings.TrimSpace(line); name != "" {
-			names = append(names, name)
+			found = append(found, name)
 		}
 	}
-	return names, nil
+	return found
+}
+
+// ListDead returns the names of the containers of a size class that do not run: created, exited, stopped or dead.
+func (r *Runtime) ListDead(ctx context.Context, class runner.ClassName) ([]string, error) {
+	output, err := r.output(ctx, "ps", "--all", "--filter", "label="+ClassLabel+"="+string(class),
+		"--filter", "status=created", "--filter", "status=exited", "--filter", "status=stopped", "--filter", "status=dead",
+		"--format", "{{.Names}}")
+	if err != nil {
+		return nil, fmt.Errorf("list dead containers of class %s: %w", class, err)
+	}
+	return names(output), nil
 }
 
 // Output runs podman with the arguments in the base environment, waits for it and returns its standard output.

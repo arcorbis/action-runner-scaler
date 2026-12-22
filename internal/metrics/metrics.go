@@ -176,8 +176,14 @@ func (r *Registry) ContainerResources(class runner.ClassName, usage runner.Conta
 	r.memory.WithLabelValues(label, "minimum").Observe(float64(usage.MemoryMinBytes))
 	r.memory.WithLabelValues(label, "peak").Observe(float64(usage.MemoryPeakBytes))
 	r.oomKills.WithLabelValues(label).Add(float64(usage.OOMKills))
+	if usage.WorkingSetKnown {
+		r.memory.WithLabelValues(label, "working_set_peak").Observe(float64(usage.WorkingSetPeakBytes))
+	}
 	if usage.Samples > 1 {
 		r.memory.WithLabelValues(label, "mean").Observe(usage.MemoryMeanBytes)
+		if usage.WorkingSetKnown {
+			r.memory.WithLabelValues(label, "working_set_mean").Observe(usage.WorkingSetMeanBytes)
+		}
 		r.cpu.WithLabelValues(label, "minimum").Observe(usage.CPUMinCores)
 		r.cpu.WithLabelValues(label, "maximum").Observe(usage.CPUMaxCores)
 		r.cpu.WithLabelValues(label, "mean").Observe(usage.CPUMeanCores)

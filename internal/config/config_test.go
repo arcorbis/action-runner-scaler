@@ -21,7 +21,8 @@ const validFile = `{
   "host": "lab-1",
   "architecture": "ARM64",
   "image": "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "classes": {"small": 4, "large": 1},
+  "capacity": {"cpus": 6, "memory_gib": 10},
+  "classes": ["small", "xsmall", "large"],
   "github_app": {"client_id": "Iv1.0123456789abcdef", "installation_id": 4242},
   "key_file": "/var/lib/example/app-key.pem",
   "podman": {
@@ -102,7 +103,8 @@ func TestLoadReadsEveryField(t *testing.T) {
 		Host:            "lab-1",
 		Architecture:    runner.ARM64,
 		Image:           "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		Classes:         map[runner.ClassName]int{"small": 4, "large": 1},
+		Capacity:        runner.Capacity{CPUs: 6, MemoryGiB: 10},
+		Classes:         []runner.ClassName{"small", "xsmall", "large"},
 		GitHubApp:       config.GitHubApp{ClientID: "Iv1.0123456789abcdef", InstallationID: 4242},
 		KeyFile:         "/var/lib/example/app-key.pem",
 		Podman: config.Podman{
@@ -337,7 +339,8 @@ func TestLoadRefusesUnknownFields(t *testing.T) {
 
 func TestLoadRefusesAMissingRequiredField(t *testing.T) {
 	paths := []string{
-		"organization_url", "runner_group", "host", "architecture", "image", "classes",
+		"organization_url", "runner_group", "host", "architecture", "image", "capacity", "capacity.cpus",
+		"capacity.memory_gib", "classes",
 		"github_app", "github_app.client_id", "github_app.installation_id",
 		"key_file", "podman", "podman.path", "podman.environment",
 		"runner_idle_delay", "macos.max_runners", "macos.tart_path", "macos.ssh_path", "macos.ssh_key_path",
@@ -349,8 +352,8 @@ func TestLoadRefusesAMissingRequiredField(t *testing.T) {
 			object, key := at(t, tree, path)
 			delete(object, key)
 			_, err := loadString(t, encode(t, tree))
-			if err == nil || !strings.Contains(err.Error(), key) {
-				t.Fatalf("Load error = %v, want one naming %q", err, key)
+			if err == nil || !strings.Contains(err.Error(), key+" is missing") {
+				t.Fatalf("Load error = %v, want one saying that %q is missing", err, key)
 			}
 		})
 	}
@@ -392,11 +395,17 @@ func TestLoadRefusesAnInvalidValue(t *testing.T) {
 		{"runner delay as number", "runner_idle_delay", 30, "runner_idle_delay"},
 		{"bad machine delay", "podman.machine_idle_delay", "later", "machine_idle_delay"},
 		{"zero machine delay", "podman.machine_idle_delay", "0s", "machine_idle_delay"},
-		{"zero maximum", "classes", map[string]any{"small": 0}, "small"},
-		{"negative maximum", "classes", map[string]any{"small": -1}, "small"},
-		{"unknown class", "classes", map[string]any{"huge": 1}, "huge"},
-		{"macos among the container classes", "classes", map[string]any{"small": 1, "macos": 1}, "macos"},
-		{"no class", "classes", map[string]any{}, "classes"},
+		{"classes as a map of maxima", "classes", map[string]any{"small": 4}, "classes is a list of class names since 3.0.0"},
+		{"classes as a string", "classes", "small", "classes"},
+		{"unknown class", "classes", []any{"small", "huge"}, "huge"},
+		{"macos among the container classes", "classes", []any{"small", "macos"}, "macos"},
+		{"class listed twice", "classes", []any{"small", "large", "small"}, "class \"small\" is listed twice"},
+		{"no class", "classes", []any{}, "classes"},
+		{"class larger than the capacity", "classes", []any{"small", "large-hm"}, "large-hm"},
+		{"zero CPUs", "capacity.cpus", 0, "capacity.cpus"},
+		{"negative memory", "capacity.memory_gib", -1, "capacity.memory_gib"},
+		{"fractional memory", "capacity.memory_gib", 8.5, "memory_gib"},
+		{"capacity not an object", "capacity", 8, "capacity"},
 		{"upper case host", "host", "Lab-1", "host"},
 		{"host with a dot", "host", "lab.1", "host"},
 		{"host too long for a name", "host", strings.Repeat("a", 60), "host"},
@@ -437,14 +446,14 @@ func TestLoadRefusesAnInvalidValue(t *testing.T) {
 }
 
 func TestLoadChecksTheHostAgainstEveryClass(t *testing.T) {
-	// 49 characters fit `<host>-small-<8 hex>`; 50 do not.
+	// 45 characters fit `<host>-xsmall-hm-<8 hex>`; 46 do not.
 	tree := document(t)
-	tree["classes"] = map[string]any{"small": 1}
-	tree["host"] = strings.Repeat("a", 49)
+	tree["classes"] = []any{"small", "xsmall-hm"}
+	tree["host"] = strings.Repeat("a", 45)
 	if _, err := loadString(t, encode(t, tree)); err != nil {
-		t.Fatalf("Load with a host of 49 characters: %v", err)
+		t.Fatalf("Load with a host of 45 characters: %v", err)
 	}
-	tree["host"] = strings.Repeat("a", 50)
+	tree["host"] = strings.Repeat("a", 46)
 	if _, err := loadString(t, encode(t, tree)); err == nil {
 		t.Fatal("Load accepted a host that makes a runner name too long")
 	}

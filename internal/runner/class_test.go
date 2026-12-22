@@ -14,9 +14,15 @@ func TestLookupReturnsTheLimitsOfEachClass(t *testing.T) {
 		cpus      int
 		memoryMiB int
 	}{
-		{"small", 1, 2048},
-		{"medium", 3, 5120},
+		{"xsmall", 1, 2048},
+		{"xsmall-hm", 1, 4096},
+		{"small", 2, 4096},
+		{"small-hm", 2, 6144},
+		{"medium", 3, 6144},
+		{"medium-hm", 3, 8192},
 		{"large", 4, 8192},
+		{"large-hm", 4, 12288},
+		{"xlarge", 6, 12288},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -32,7 +38,10 @@ func TestLookupReturnsTheLimitsOfEachClass(t *testing.T) {
 }
 
 func TestLookupReturnsTheSharedMemoryOfEachClass(t *testing.T) {
-	want := map[string]int{"small": 256, "medium": 1024, "large": 2048}
+	want := map[string]int{
+		"xsmall": 256, "xsmall-hm": 256, "small": 512, "small-hm": 512, "medium": 1024, "medium-hm": 1024,
+		"large": 2048, "large-hm": 2048, "xlarge": 2048,
+	}
 	for name, shm := range want {
 		class, err := runner.LookupClass(name)
 		if err != nil {
@@ -70,8 +79,42 @@ func TestAllListsTheClassesFromTheSmallestToTheLargest(t *testing.T) {
 	for _, class := range runner.Classes() {
 		names = append(names, class.Name)
 	}
-	if want := []runner.ClassName{"small", "medium", "large"}; !slices.Equal(names, want) {
+	want := []runner.ClassName{"xsmall", "xsmall-hm", "small", "small-hm", "medium", "medium-hm", "large", "large-hm", "xlarge"}
+	if !slices.Equal(names, want) {
 		t.Fatalf("Classes() names = %v, want %v", names, want)
+	}
+}
+
+func TestEachClassHasTwoGiBPerCPUAndTheHighMemoryVariantDoublesItUpToTheNextSize(t *testing.T) {
+	var sizes []runner.Class
+	for _, class := range runner.Classes() {
+		if !strings.HasSuffix(string(class.Name), runner.HighMemorySuffix) {
+			sizes = append(sizes, class)
+		}
+	}
+	for _, class := range runner.Classes() {
+		base, highMemory := strings.CutSuffix(string(class.Name), runner.HighMemorySuffix)
+		want := 2048 * class.CPUs
+		if highMemory {
+			i := slices.IndexFunc(sizes, func(size runner.Class) bool { return string(size.Name) == base })
+			if i < 0 {
+				t.Fatalf("%s has no base class", class.Name)
+			}
+			found := sizes[i]
+			if found.CPUs != class.CPUs || found.ShmMiB != class.ShmMiB {
+				t.Errorf("%s = %+v, want the CPUs and shared memory of %+v", class.Name, class, found)
+			}
+			if i+1 == len(sizes) {
+				t.Fatalf("%s has no next size to cap its memory", class.Name)
+			}
+			want = min(2*found.MemoryMiB, sizes[i+1].MemoryMiB)
+		}
+		if class.MemoryMiB != want {
+			t.Errorf("%s memory = %d MiB, want %d", class.Name, class.MemoryMiB, want)
+		}
+		if class.MemoryMiB%1024 != 0 {
+			t.Errorf("%s memory = %d MiB, not whole GiB", class.Name, class.MemoryMiB)
+		}
 	}
 }
 
@@ -96,7 +139,7 @@ func TestTheMacOSClassRunsInAVMWithoutContainerResources(t *testing.T) {
 func TestAllReturnsACopy(t *testing.T) {
 	runner.Classes()[0].CPUs = 99
 	if got := runner.Classes()[0].CPUs; got != 1 {
-		t.Fatalf("a caller changed the small class to %d CPUs", got)
+		t.Fatalf("a caller changed the xsmall class to %d CPUs", got)
 	}
 }
 
@@ -108,6 +151,7 @@ func TestLabelsNameSelfHostedTheSystemTheArchitectureAndTheSize(t *testing.T) {
 	}{
 		{"small", runner.ARM64, []string{"self-hosted", "Linux", "ARM64", "small"}},
 		{"medium", runner.ARM64, []string{"self-hosted", "Linux", "ARM64", "medium"}},
+		{"xsmall-hm", runner.ARM64, []string{"self-hosted", "Linux", "ARM64", "xsmall-hm"}},
 		{"large", runner.X64, []string{"self-hosted", "Linux", "X64", "large"}},
 		{"macos", runner.ARM64, []string{"self-hosted", "macOS", "ARM64", "medium"}},
 	}

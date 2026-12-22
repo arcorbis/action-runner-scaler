@@ -88,11 +88,11 @@ Each command runs on the host, as the user who owns the service. `<config>` stan
 
 `restart` unloads and loads the launch agent on macOS, and restarts the systemd user unit on Linux. The service must be running; otherwise the command names `start`.
 
-At a restart, the old process closes its message sessions, so it takes no new job. It stops each idle runner once GitHub has removed its registration, and leaves each busy runner running. The new process adopts the runners it finds, counts them in their class limit and releases each place when its runner exits. The launch agent sets `AbandonProcessGroup` and the systemd unit sets `KillMode=process`, so the service manager ends only the scaler process. An installed agent without `AbandonProcessGroup` ends the runners and the Podman machine with the scaler; `install --config <config> --force`, then `restart` with no job running, replaces it.
+At a restart, the old process closes its message sessions, so it takes no new job. It stops each idle runner once GitHub has removed its registration, and leaves each busy runner running. The new process adopts the runners it finds, counts them against the capacity, even beyond it, and frees their CPUs and memory when each runner exits. A container of the class that does not run (`created`, `exited`, `stopped` or `dead`) is never adopted: the scaler removes it and logs `runner.dead.removed`. One that Podman cannot remove stays in place, unadopted, and each start logs `runner.stop.failed` for it. The launch agent sets `AbandonProcessGroup` and the systemd unit sets `KillMode=process`, so the service manager ends only the scaler process. An installed agent without `AbandonProcessGroup` ends the runners and the Podman machine with the scaler; `install --config <config> --force`, then `restart` with no job running, replaces it.
 
 ### Stop
 
-`stop --config <config> --force` stops the service, waits until it has exited, then removes the runners of this host: its Podman containers and its Tart clones. Their jobs are interrupted, and GitHub reports them as failed. A stopped Podman machine stays stopped. A service that is already stopped or not installed is no error. `start` serves jobs again.
+`stop --config <config> --force` stops the service, waits until it has exited, then removes the runners of this host: its Podman containers and its Tart clones. Their jobs are interrupted, and GitHub reports them as failed. A container that runs nothing and that Podman cannot remove makes no failure: the command lists it on standard error with the cause, such as `podman rm: exit status 125: container_not_known`, and exits 0 when nothing else failed. A failed removal of any other runner names it with the same cause and exits 1. A stopped Podman machine stays stopped. A service that is already stopped or not installed is no error. `start` serves jobs again.
 
 `kill-all --config <config> --force` removes the same runners and leaves the service running. Base images and other workloads stay in place. `restart` serves jobs again.
 
@@ -137,7 +137,8 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
   "host": "lab-1",
   "architecture": "ARM64",
   "image": "registry.example.test/example-org/runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "classes": {"small": 4, "medium": 2, "large": 1},
+  "capacity": {"cpus": 8, "memory_gib": 16},
+  "classes": ["xsmall", "xsmall-hm", "small", "medium", "large"],
   "github_app": {"client_id": "Iv1.0123456789abcdef", "installation_id": 4242},
   "key_file": "/var/lib/example/app-key.pem",
   "podman": {
@@ -167,7 +168,9 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `host` | lowercase letters, digits and inner dashes; short enough for a runner name |
 | `architecture` | `ARM64` or `X64` |
 | `image` | `<registry>/<path>:<tag>@sha256:<64 lowercase hex>`, a tag other than `latest`; the digest comes from the release notes of `action-runners` |
-| `classes` | size class (`small`, `medium`, `large`) to a maximum of at least 1; `macos` is refused here |
+| `capacity.cpus` | the CPUs that the Podman runners take together, at least 1 |
+| `capacity.memory_gib` | the GiB of memory that the Podman runners take together, at least 1 |
+| `classes` | the list of the Podman classes the host serves, each once; they share `capacity`. A class whose single runner does not fit in `capacity` is refused, and so is `macos`. A map of class to maximum is refused. |
 | `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. The scaler reads it again each time it asks GitHub for a new installation token, so a rotated key needs no restart. A bad file after a good read keeps the last good key and writes one `key.file.read.failed` warning per streak of failures. Required. |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required, and every podman process uses the connection of this machine, whatever the default connection of the user is, unless `podman.environment` sets `CONTAINER_CONNECTION` or `CONTAINER_HOST` |
@@ -185,11 +188,53 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 
 | Class | CPUs | Memory | Shared memory |
 |---|---|---|---|
-| `small` | 1 | 2048 MiB | 256 MiB |
-| `medium` | 3 | 5120 MiB | 1024 MiB |
-| `large` | 4 | 8192 MiB | 2048 MiB |
+| `xsmall` | 1 | 2 GiB | 256 MiB |
+| `xsmall-hm` | 1 | 4 GiB | 256 MiB |
+| `small` | 2 | 4 GiB | 512 MiB |
+| `small-hm` | 2 | 6 GiB | 512 MiB |
+| `medium` | 3 | 6 GiB | 1 GiB |
+| `medium-hm` | 3 | 8 GiB | 1 GiB |
+| `large` | 4 | 8 GiB | 2 GiB |
+| `large-hm` | 4 | 12 GiB | 2 GiB |
+| `xlarge` | 6 | 12 GiB | 2 GiB |
 
-Every runner has four labels: `self-hosted`, its system, its architecture and its size. A runner of a size class has `self-hosted`, `Linux`, the architecture and `<class>`. A runner of the `macos` class runs in a macOS VM and has `self-hosted`, `macOS`, the architecture and `medium`. A job asks for `self-hosted`, the size and the system it needs, for example `runs-on: [self-hosted, Linux, small]`; GitHub compares labels without regard to case.
+The size of a class gives its CPUs. A class has 2 GiB of memory per CPU. The suffix `-hm` doubles the memory of its size, up to the memory of the next size: no job measured on the hosts uses more.
+
+### Capacity and placement
+
+`capacity` is the budget of CPUs and memory that the runners of the listed classes share. It leaves room for the host itself: on a Mac, it is part of the Podman machine. A class whose single runner does not fit in `capacity` is refused. Two examples:
+
+| Host | `capacity` | Runners that fit at once, for example |
+|---|---|---|
+| Mac | `{"cpus": 6, "memory_gib": 9}` | 4 `xsmall`; 1 `small` and 2 `xsmall`; 1 `medium` and 1 `xsmall` |
+| Lab CI VM | `{"cpus": 8, "memory_gib": 16}` | 8 `xsmall`; 2 `large`; 1 `xlarge` and 1 `small` |
+
+Each scale set has a maximum of the runners of its class that `capacity` holds alone. The classes have no maximum of their own: they take from the same budget.
+
+At each request for a runner, the scaler chooses the waiting jobs to start now. It looks at the jobs that wait in every listed class and at the budget left, and picks the set of jobs that fits with the highest total value: an exact two-dimensional knapsack over CPUs and GiB. The value of a job is `(job CPUs / capacity CPUs + job GiB / capacity GiB) × (1 + wait / 2 minutes)`. The value follows the size of a job, so the choice does not favour small jobs, and it grows with the wait. A runner of a class starts only when the chosen set holds a job of that class.
+
+A job that never fits could wait forever behind smaller ones. Once the oldest waiting job has waited more than 5 minutes, the scaler starts no runner of another class until that job starts, and logs `capacity.reserved`. The budget then frees up as runners exit.
+
+The scaler sees the number of jobs that wait in each class, not the jobs themselves. It stamps each new waiting job when the count of its class rises, and removes the oldest stamp when the count falls or a runner starts. The wait of a job is the age of its stamp.
+
+A runner exit frees its CPUs and memory and makes every class try again at once, without a message from its scale set. A runner that held a job and exits lowers the count of its class until the next message, so its finished job starts no runner. A paused class counts no waiting job and holds back no other class. The `macos` class stays outside the budget: `macos.max_runners` limits its VMs.
+
+### Labels
+
+Every runner has four labels: `self-hosted`, its system, its architecture and its size. A runner of a size class has `self-hosted`, `Linux`, the architecture and `<class>`. A runner of the `macos` class runs in a macOS VM and has `self-hosted`, `macOS`, the architecture and `medium`. A job asks for `self-hosted`, the size and the system it needs, for example `runs-on: [self-hosted, Linux, xsmall-hm]`; GitHub compares labels without regard to case. A host serves only the classes its configuration lists.
+
+### Upgrade to 3.0.0
+
+Release 3.0.0 replaces the map of class to maximum with `capacity` and a list of classes. A file with the map form fails to load, and the error names the change.
+
+| Before 3.0.0 | From 3.0.0 |
+|---|---|
+| `"classes": {"small": 4, "medium": 2, "large": 1}` | `"capacity": {"cpus": 8, "memory_gib": 16}, "classes": ["xsmall", "xsmall-hm", "small", "medium", "large"]` |
+
+`small`, `medium` and `large` keep their labels, so the jobs that ask for them keep a runner. `small` becomes 2 CPUs and 4 GiB, `medium` 3 CPUs and 6 GiB, and `large` stays 4 CPUs and 8 GiB. The order of the upgrade:
+
+1. Update each host and its configuration. Keep `small`, `medium` and `large` in `classes`, and add `xsmall` and `xsmall-hm`.
+2. Once the hosts serve the new classes, move the light jobs of the other repositories to `xsmall`, and semgrep to `xsmall-hm`.
 
 ## Logs
 
@@ -202,7 +247,7 @@ The `run` command writes one JSON object per line to standard error, in the Open
 - `resource`: `service.name` `action-runner-scaler`, `service.version`, `service.instance.id` drawn at start, `deployment.environment.name` `ci`, and `process.pid`. `OTEL_RESOURCE_ATTRIBUTES` (comma-separated `key=value` pairs, percent-encoded) overrides or adds keys, and `OTEL_SERVICE_NAME` overrides `service.name`. A malformed `OTEL_RESOURCE_ATTRIBUTES` stops `run` before any call to GitHub.
 - `attributes`: the variable data, a group as a dotted prefix. A line at `WARN` and above also carries `code.function.name`, `code.file.path` (relative to the repository root, or `module@version/...` for a library) and `code.line.number`.
 
-A failure carries `error.type` and `exception.type`, the Go type of its root cause: the innermost error of its `Unwrap` chain, through the first member of each `errors.Join` (`*exec.ExitError`, `syscall.Errno`). `exception.message` holds the safe parts of the chain, outermost first, joined by `: `; the members of a join are joined by `; `. A safe part is the message of a type that implements `logging.SafeError`, or a fixed description of a well-known error: the process state of an `*exec.ExitError` (`exit status 125`, `signal: killed`), the text of a `syscall.Errno` (`connection refused`), the operation of an `*fs.PathError`, `*os.SyscallError`, `*net.OpError` or `*url.Error`, and the text of `context.Canceled`, `context.DeadlineExceeded`, `exec.ErrNotFound` (`executable not found`), `io.EOF`, `io.ErrUnexpectedEOF`, `fs.ErrNotExist` and `fs.ErrPermission`. No other error text is written, so no name, path, address or URL reaches the log. A chain without a safe part has no `exception.message`. A failed `podman` or `tart` command is a `logging.CommandError`: its part names the program and its subcommand words, never their arguments, and the classified cause of its error output (`connection_refused`, `clock_skew`, `network`, `registration_expired`, `machine_stopped`) follows the exit status; an unknown cause is left out. An outage of the Podman machine reads `podman ps: exit status 125: connection_refused`. `exception.stacktrace` has one line per type of the chain, outermost first, each with its safe part, each member of an `errors.Join` with its own indented chain. A trace above 256 KiB keeps its first and last lines and replaces the lines between with `[… N frames omitted …]`. A panic writes the stack of its goroutine, with the argument words of each function line removed. The other commands write their error as one line of plain text.
+A failure carries `error.type` and `exception.type`, the Go type of its root cause: the innermost error of its `Unwrap` chain, through the first member of each `errors.Join` (`*exec.ExitError`, `syscall.Errno`). `exception.message` holds the safe parts of the chain, outermost first, joined by `: `; the members of a join are joined by `; `. A safe part is the message of a type that implements `logging.SafeError`, or a fixed description of a well-known error: the process state of an `*exec.ExitError` (`exit status 125`, `signal: killed`), the text of a `syscall.Errno` (`connection refused`), the operation of an `*fs.PathError`, `*os.SyscallError`, `*net.OpError` or `*url.Error`, and the text of `context.Canceled`, `context.DeadlineExceeded`, `exec.ErrNotFound` (`executable not found`), `io.EOF`, `io.ErrUnexpectedEOF`, `fs.ErrNotExist` and `fs.ErrPermission`. No other error text is written, so no name, path, address or URL reaches the log. A chain without a safe part has no `exception.message`. A failed `podman` or `tart` command is a `logging.CommandError`: its part names the program and its subcommand words, never their arguments, and the classified cause of its error output (`connection_refused`, `clock_skew`, `network`, `registration_expired`, `machine_stopped`, `container_not_known`) follows the exit status; an unknown cause is left out. An outage of the Podman machine reads `podman ps: exit status 125: connection_refused`. `exception.stacktrace` has one line per type of the chain, outermost first, each with its safe part, each member of an `errors.Join` with its own indented chain. A trace above 256 KiB keeps its first and last lines and replaces the lines between with `[… N frames omitted …]`. A panic writes the stack of its goroutine, with the argument words of each function line removed. The other commands write their error as one line of plain text.
 
 A field without a value is left out. A runner is named by `runner.id`, the random suffix of its name, and `runner.class`: the full runner name and the `host` label appear in no line. Durations are seconds, as numbers.
 
@@ -228,8 +273,10 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.online` | INFO after GitHub accepts the runner session | `runner.id`, `runner.class`, `runner.online.duration` |
 | `runner.offline` | WARN after two minutes without an accepted session | `runner.id`, `runner.class`, `runner.offline.duration` |
 | `runner.adopted` | INFO | `runner.id`, `runner.class` |
+| `runner.dead.removed` | WARN | `runner.id`, `runner.class`; written when a container of the class that does not run was removed instead of adopted |
+| `runner.dead.list.failed` | WARN | `runner.class`, `error.type`, `exception.*`; the adoption goes on |
 | `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code`, `runner.exit.cause` on WARN |
-| `runner.container.resources` | INFO | `runner.id`, `runner.class`, sample count and duration, memory minimum, peak, mean and limit in bytes, observed OOM kills, CPU time and throttled time in seconds, and minimum, maximum and mean CPU usage in cores |
+| `runner.container.resources` | INFO | `runner.id`, `runner.class`, sample count and duration, memory minimum, peak, mean and limit in bytes, working set peak and mean in bytes (`runner.container.memory.working_set.peak`, `runner.container.memory.working_set.mean`), observed OOM kills, CPU time and throttled time in seconds, and minimum, maximum and mean CPU usage in cores |
 | `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session, `runner.exit.cause` on WARN |
 | `runner.vm.orphan.removed` | WARN | `runner.id`; written when an adopted VM that tart lists as stopped was deleted |
 | `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
@@ -254,6 +301,8 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `machine.stopped` | INFO | `runner.machine.name` |
 | `machine.list.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
 | `machine.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
+| `capacity.decided` | DEBUG | `runner.class`, `runner.capacity.granted`, `runner.capacity.reason` (`planned`, `not_planned`, `no_room`, `reserved`), `runner.capacity.cpus.free`, `runner.capacity.memory.free` (bytes); written at each request for a runner of a container class |
+| `capacity.reserved` | WARN | `runner.class`, `runner.capacity.wait.duration`; written when the oldest waiting job has waited more than 5 minutes and the budget is kept for its class |
 | `key.file.read.failed` | WARN | `error.type`, `exception.*`; written once per streak of failed reads of `key_file`, when the scaler signs with the last good key |
 
 A skewed machine is restarted after its runners exit. Other containers keep the machine running. Podman recovery retries every 30 seconds while other containers are running.
@@ -280,26 +329,28 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 | Metric | Type | Labels |
 |---|---|---|
 | `cicd_worker_count` | gauge, read at the scrape | `runner_class`, `cicd_worker_state` (`available`, `busy`) |
-| `runner_scaler_max_runners` | gauge | `runner_class` |
+| `runner_scaler_max_runners` | gauge, the runners of the class that the capacity holds alone, or `macos.max_runners` | `runner_class` |
 | `runner_scaler_class_paused` | gauge, 1 while the class is paused after early exits, 0 otherwise | `runner_class` |
 | `runner_scaler_job_queue_duration_seconds` | histogram, buckets 1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600 | `runner_class`, `vcs_repository_name` |
 | `runner_scaler_job_duration_seconds` | histogram, buckets 10, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200 | `runner_class`, `vcs_repository_name`, `cicd_pipeline_task_run_result` |
 | `runner_scaler_runner_exits_total` | counter | `runner_class`, `reason` (`job`, `idle`, `surplus`, `early`, `shutdown`) |
 | `runner_scaler_runner_nonzero_exits_total` | counter, a container or VM that exited with a code other than 0 | `runner_class` |
-| `runner_scaler_container_memory_bytes` | histogram, one observation of each available statistic per sampled container | `runner_class`, `statistic` (`minimum`, `mean`, `peak`) |
+| `runner_scaler_container_memory_bytes` | histogram, one observation of each available statistic per sampled container | `runner_class`, `statistic` (`minimum`, `mean`, `peak`, `working_set_mean`, `working_set_peak`) |
 | `runner_scaler_container_cpu_cores` | histogram, one observation of each statistic per container with two or more samples | `runner_class`, `statistic` (`minimum`, `mean`, `maximum`) |
 | `runner_scaler_container_oom_kills_total` | counter, OOM kills observed in sampled cgroups | `runner_class` |
 | `runner_scaler_listener_last_message_timestamp_seconds` | gauge, the Unix time of the last answer to a poll | `runner_class` |
 | `cicd_system_errors_total` | counter | `cicd_system_component` (`listener`, `registration`, `podman`, `tart`), `error_type` (the `error.type` of the log line) |
 | `runner_scaler_build_info` | gauge, always 1 | `version` |
 
-A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` when the scaler stopped an idle runner, `surplus` when it retired an idle runner above the class limit, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
+A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` when the scaler stopped an idle runner, `surplus` when it retired an idle runner that no job waits for or that the capacity does not hold, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
 
 In a container, `metrics.listen` is `0.0.0.0:<port>`, and the port is published on `127.0.0.1` of the host only.
 
 The scaler samples newly started Linux containers every five seconds. It reports the sampled memory minimum and a time-weighted estimate of mean memory. The kernel supplies the memory high water mark at the last sample. CPU usage is the change in cgroup CPU time divided by elapsed wall time. CPU minimum and maximum are interval rates, and mean CPU usage covers the measured window. CPU rates and mean memory require at least two samples. The scaler can report earlier samples after a container dies, but a kill after the final sample can escape observation. The runner completion log reads the final cgroup counters when the runner survives.
 
 Alloy can scrape the scaler's `/metrics` endpoint with [`prometheus.scrape`](https://grafana.com/docs/alloy/latest/reference/components/prometheus/prometheus.scrape/) and forward those series to a Prometheus-compatible receiver. Feed the scaler's JSON log to [`loki.process`](https://grafana.com/docs/alloy/latest/reference/components/loki/loki.process/) using the Loki fields above. Store the event name as `event_name` and `attributes["runner.id"]` as `runner_id` in structured metadata. The runner ID correlates the resource event with `job.completed` and stays out of Prometheus labels and Loki stream labels.
+
+The minimum, mean and peak of the memory count the page cache of the container, which the kernel reclaims before it kills a process. The working set leaves out the inactive file cache of `memory.stat`, so it shows the memory a job needs. The scaler reads it every 5 seconds, so its peak can miss a spike shorter than that. A container whose `memory.stat` has no `inactive_file` has no working set.
 
 A Grafana panel can query the 95th percentile of peak RAM by runner class using `histogram_quantile(0.95, sum by (le, runner_class) (rate(runner_scaler_container_memory_bytes_bucket{statistic="peak"}[1h])))`. For an individual runner, select `{service_name="action-runner-scaler"} | event_name="runner.container.resources" | runner_id="<id>"` in Loki. The JSON attributes contain that runner's minimum, peak and mean values and the duration covered by the samples.
 

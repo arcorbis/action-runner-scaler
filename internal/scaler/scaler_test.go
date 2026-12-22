@@ -34,7 +34,7 @@ type rig struct {
 	jobs          *scalertest.Jobs
 	registrations *scalertest.Registrations
 	runtime       *runnertest.Runtime
-	places        *runner.Pool
+	places        scaler.Places
 	logs          *loggingtest.Recorder
 }
 

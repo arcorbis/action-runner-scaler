@@ -40,6 +40,19 @@ type Repairer interface {
 	Repair(ctx context.Context, class runner.ClassName, image string)
 }
 
+// Places grants the resources of the runners of a class. *runner.Allocator shares one budget between classes, and
+// *runner.Pool gives each class a fixed number of places.
+type Places interface {
+	// Want records the number of jobs of the class that wait for a runner.
+	Want(class runner.ClassName, waiting int)
+	// TryAcquire grants a runner of the class without waiting, or fails with an error wrapping runner.ErrFull.
+	TryAcquire(class runner.ClassName) (release func(), err error)
+	// Adopt counts an existing runner of the class, even beyond the limit.
+	Adopt(class runner.ClassName) (release func(), err error)
+	// Free returns the number of runners of the class that fit now.
+	Free(class runner.ClassName) (int, error)
+}
+
 // Message is what the scale set reports in one poll. The zero value reports nothing.
 type Message struct {
 	// Available holds the runner request ID of each job offered to the scale set.
@@ -62,7 +75,7 @@ type Config struct {
 	Jobs          Jobs
 	Registrations Registrations
 	Runtime       runner.Runtime
-	Places        *runner.Pool
+	Places        Places
 	// IdleDelay is how long a runner may wait for its job before Scale stops it, when more run than are wanted. It is above zero.
 	IdleDelay time.Duration
 	// Repairer runs the repair when the class pauses. Nil skips the repair.
@@ -95,6 +108,9 @@ type Scaler struct {
 	breaker   breaker
 	// desired is the last TotalAssignedJobs seen. scaleMu guards it.
 	desired int
+	// ended counts the runners that held a job and exited since the last TotalAssignedJobs. Their jobs are done, so a
+	// wake between two messages does not start a runner for them.
+	ended atomic.Int64
 }
 
 // tracked is what the scaler knows of a counted runner.
@@ -159,6 +175,7 @@ func (s *Scaler) Scale(ctx context.Context, message Message) error {
 	}
 	if message.Assigned != nil {
 		s.desired = *message.Assigned
+		s.ended.Store(0)
 	}
 	s.markBusy(message.JobsStarted)
 	if s.recovering {
@@ -167,12 +184,27 @@ func (s *Scaler) Scale(ctx context.Context, message Message) error {
 	return s.reconcile(ctx)
 }
 
-// reconcile starts and stops runners for the last desired count. The caller holds scaleMu.
+// Wake reconciles the last desired count, as a message does. The allocator wakes a scaler when resources free up
+// or the demand of a class changes, so a job waits for no message of its own class. It does nothing while the
+// host recovers.
+func (s *Scaler) Wake(ctx context.Context) error {
+	s.scaleMu.Lock()
+	defer s.scaleMu.Unlock()
+	if s.recovering {
+		return nil
+	}
+	return s.reconcile(ctx)
+}
+
+// reconcile starts and stops runners for the last desired count, and reports the jobs left waiting.
+// The caller holds scaleMu.
 func (s *Scaler) reconcile(ctx context.Context) error {
 	if err := s.stopIdle(ctx); err != nil {
 		return err
 	}
-	for s.Running() < s.desired {
+	defer s.wantRunners()
+	for s.Running() < s.wanted() {
+		s.wantRunners()
 		started, err := s.start(ctx)
 		if err != nil {
 			return err
@@ -182,6 +214,21 @@ func (s *Scaler) reconcile(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// wanted is the last desired count less the jobs that ended since. The caller holds scaleMu.
+func (s *Scaler) wanted() int {
+	return max(0, s.desired-int(s.ended.Load()))
+}
+
+// wantRunners reports to the places the number of jobs that wait for a runner of the class. A paused class reports
+// none, so that it holds back no other class.
+func (s *Scaler) wantRunners() {
+	waiting := max(0, s.wanted()-s.Running())
+	if s.breaker.isPaused(s.now()) {
+		waiting = 0
+	}
+	s.config.Places.Want(s.config.Class.Name, waiting)
 }
 
 // markBusy marks the runner of each started job busy. A runner that is not counted is ignored.
@@ -207,7 +254,7 @@ func (s *Scaler) stopIdle(ctx context.Context) error {
 	}
 	now := time.Now()
 	s.countedMu.Lock()
-	surplus := s.Running() - s.desired
+	surplus := s.Running() - s.wanted()
 	var candidates []idle
 	for name, r := range s.counted {
 		if r.stopping {
@@ -333,19 +380,57 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 		delete(s.counted, name)
 		busy, stopping := entry.busy, entry.stopping
 		s.countedMu.Unlock()
+		if busy {
+			s.ended.Add(1)
+		}
+		cancelled := ctx.Err() != nil
+		// The breaker counts an early exit before the release, which wakes the classes: a pause it starts holds
+		// back the start that the release would allow.
+		var early earlyCount
+		if !busy && !stopping && !cancelled {
+			early = s.countEarlyExit()
+		}
 		release()
 		s.logger.Info("runner exited", s.runnerAttributes(logging.EventRunnerExited, name,
 			logging.Seconds(logging.AttributeDuration, time.Since(entry.started)),
 			slog.Bool(logging.AttributeBusy, busy))...)
-		s.metrics.RunnerExited(s.config.Class.Name, exitReason(busy, stopping, ctx.Err() != nil))
-		if busy || ctx.Err() != nil {
+		s.metrics.RunnerExited(s.config.Class.Name, exitReason(busy, stopping, cancelled))
+		if busy || cancelled {
 			return
 		}
 		s.remove(ctx, name)
 		if !stopping {
-			s.earlyExit(ctx, name)
+			s.earlyExit(ctx, name, early)
 		}
 	}()
+}
+
+// removeDead removes the managed runners of the class that no longer run, and returns their names: none of them is
+// adopted, removed or not. A runtime that cannot name them returns none.
+func (s *Scaler) removeDead(ctx context.Context) []string {
+	lister, ok := s.config.Runtime.(runner.DeadLister)
+	if !ok {
+		return nil
+	}
+	found, err := lister.ListDead(ctx, s.config.Class.Name)
+	if err != nil {
+		s.logger.Warn("dead runners not listed", logging.Event(logging.EventRunnerDeadListFailed),
+			slog.String(logging.AttributeClass, string(s.config.Class.Name)), logging.Error(err))
+		return nil
+	}
+	var dead []string
+	for _, name := range found {
+		if name == s.config.Image || !runner.IsName(s.config.Host, s.config.Class.Name, name) {
+			continue
+		}
+		dead = append(dead, name)
+		if err := s.config.Runtime.Stop(ctx, name); err != nil {
+			s.logger.Error("runner stop failed", s.runnerAttributes(logging.EventRunnerStopFailed, name, logging.Error(err))...)
+			continue
+		}
+		s.logger.Warn("dead runner removed", s.runnerAttributes(logging.EventRunnerDeadRemoved, name)...)
+	}
+	return dead
 }
 
 // remove deletes the registration of a runner that exited before it took a job. A failure is logged and counted,
@@ -406,13 +491,14 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list the %s containers: %w", class, err)
 	}
+	dead := s.removeDead(ctx)
 	free, err := s.config.Places.Free(class)
 	if err != nil {
 		return err
 	}
 	var candidates []string
 	for _, name := range names {
-		if !s.isCounted(name) && !slices.Contains(candidates, name) {
+		if !s.isCounted(name) && !slices.Contains(candidates, name) && !slices.Contains(dead, name) {
 			candidates = append(candidates, name)
 		}
 	}

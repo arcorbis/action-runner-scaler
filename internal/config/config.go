@@ -55,8 +55,10 @@ type Config struct {
 	Architecture    runner.Architecture
 	// Image is the runner image, pinned by tag and digest.
 	Image string
-	// Classes maps a size class to the maximum number of runners at once.
-	Classes   map[runner.ClassName]int
+	// Capacity is the CPUs and the memory that the Podman runners take together.
+	Capacity runner.Capacity
+	// Classes lists the Podman classes the host serves, in the order of the file. They share Capacity.
+	Classes   []runner.ClassName
 	GitHubApp GitHubApp
 	// KeyFile is the absolute path of the App key.
 	KeyFile string
@@ -111,19 +113,25 @@ type Podman struct {
 
 // file is the JSON form of Config. A pointer tells a missing field from an empty one.
 type file struct {
-	OrganizationURL *string        `json:"organization_url"`
-	RunnerGroup     *string        `json:"runner_group"`
-	Host            *string        `json:"host"`
-	Architecture    *string        `json:"architecture"`
-	Image           *string        `json:"image"`
-	Classes         map[string]int `json:"classes"`
-	GitHubApp       *fileGitHubApp `json:"github_app"`
-	KeyFile         *string        `json:"key_file"`
-	Podman          *filePodman    `json:"podman"`
-	RunnerIdleDelay *string        `json:"runner_idle_delay"`
-	MacOS           *fileMacOS     `json:"macos"`
-	LogLevel        *string        `json:"log_level"`
-	Metrics         *fileMetrics   `json:"metrics"`
+	OrganizationURL *string         `json:"organization_url"`
+	RunnerGroup     *string         `json:"runner_group"`
+	Host            *string         `json:"host"`
+	Architecture    *string         `json:"architecture"`
+	Image           *string         `json:"image"`
+	Capacity        *fileCapacity   `json:"capacity"`
+	Classes         json.RawMessage `json:"classes"`
+	GitHubApp       *fileGitHubApp  `json:"github_app"`
+	KeyFile         *string         `json:"key_file"`
+	Podman          *filePodman     `json:"podman"`
+	RunnerIdleDelay *string         `json:"runner_idle_delay"`
+	MacOS           *fileMacOS      `json:"macos"`
+	LogLevel        *string         `json:"log_level"`
+	Metrics         *fileMetrics    `json:"metrics"`
+}
+
+type fileCapacity struct {
+	CPUs      *int `json:"cpus"`
+	MemoryGiB *int `json:"memory_gib"`
 }
 
 type fileMetrics struct {
@@ -203,7 +211,10 @@ func (f file) validate() (Config, error) {
 	if err = checkImage(config.Image); err != nil {
 		return Config{}, err
 	}
-	if config.Classes, err = checkClasses(f.Classes, config.Host); err != nil {
+	if config.Capacity, err = f.Capacity.validate(); err != nil {
+		return Config{}, err
+	}
+	if config.Classes, err = checkClasses(f.Classes, config.Capacity, config.Host); err != nil {
 		return Config{}, err
 	}
 	if config.GitHubApp, err = f.GitHubApp.validate(); err != nil {
@@ -437,24 +448,58 @@ func checkImage(value string) error {
 	return nil
 }
 
-// checkClasses validates the classes with the capacity pool, refuses a class that runs in no container, and
-// validates the host with the runner name of each class.
-func checkClasses(maxima map[string]int, host string) (map[runner.ClassName]int, error) {
-	limits := make(map[runner.ClassName]int, len(maxima))
-	for class, maximum := range maxima {
-		if found, err := runner.LookupClass(class); err == nil && found.Backend != runner.BackendPodman {
-			return nil, fmt.Errorf("classes: class %q runs on the %s backend, not in a container", class, found.Backend)
-		}
-		limits[runner.ClassName(class)] = maximum
+// validate returns the capacity, each field at least 1.
+func (c *fileCapacity) validate() (runner.Capacity, error) {
+	if c == nil {
+		return runner.Capacity{}, errors.New("capacity is missing")
 	}
-	if _, err := runner.NewPool(limits); err != nil {
+	var capacity runner.Capacity
+	for _, field := range []struct {
+		name   string
+		value  *int
+		target *int
+	}{
+		{"capacity.cpus", c.CPUs, &capacity.CPUs},
+		{"capacity.memory_gib", c.MemoryGiB, &capacity.MemoryGiB},
+	} {
+		if field.value == nil {
+			return runner.Capacity{}, fmt.Errorf("%s is missing", field.name)
+		}
+		if *field.value < 1 {
+			return runner.Capacity{}, fmt.Errorf("%s is %d, want at least 1", field.name, *field.value)
+		}
+		*field.target = *field.value
+	}
+	return capacity, nil
+}
+
+// checkClasses decodes the list of classes, refuses the map of maxima of the releases before 3.0.0, a class that
+// runs in no container and a class whose runner does not fit in the capacity, and validates the host with the
+// runner name of each class.
+func checkClasses(raw json.RawMessage, capacity runner.Capacity, host string) ([]runner.ClassName, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, errors.New("classes is missing")
+	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '{' {
+		return nil, errors.New("classes is a list of class names since 3.0.0, not a map of class to maximum: " +
+			"capacity gives the CPUs and the memory that the listed classes share")
+	}
+	var names []string
+	if err := json.Unmarshal(raw, &names); err != nil {
+		return nil, errors.New("classes is not a list of class names")
+	}
+	classes := make([]runner.ClassName, 0, len(names))
+	for _, name := range names {
+		classes = append(classes, runner.ClassName(name))
+	}
+	if _, err := runner.NewAllocator(runner.AllocatorConfig{Capacity: capacity, Classes: classes}); err != nil {
 		return nil, fmt.Errorf("classes: %w", err)
 	}
-	for class := range limits {
+	for _, class := range classes {
 		// A zero reader gives a name of the final length; the suffix itself is not used.
 		if _, err := runner.NewName(host, class, bytes.NewReader(make([]byte, 16))); err != nil {
 			return nil, fmt.Errorf("host: %w", err)
 		}
 	}
-	return limits, nil
+	return classes, nil
 }

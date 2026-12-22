@@ -64,6 +64,8 @@ var Catalogue = map[string]Want{
 	"runner.offline":           {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString, "runner.offline.duration": slog.KindFloat64}},
 	"runner.started":           {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
 	"runner.adopted":           {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
+	"runner.dead.removed":      {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
+	"runner.dead.list.failed":  {Levels: []slog.Level{slog.LevelWarn}, Attributes: withError(map[string]slog.Kind{"runner.class": slog.KindString}), Optional: errorOptional},
 	"runner.container.exited":  {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "process.exit.code": slog.KindInt64}, Optional: map[string]slog.Kind{"runner.exit.cause": slog.KindString}},
 	"runner.vm.exited":         {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "process.exit.code": slog.KindInt64}, Optional: map[string]slog.Kind{"runner.exit.cause": slog.KindString}},
 	"runner.vm.orphan.removed": {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString}},
@@ -92,8 +94,16 @@ var Catalogue = map[string]Want{
 	"machine.kept":                 {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString}},
 	"machine.stopped":              {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString}},
 	"machine.list.failed":          {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
-	"key.file.read.failed":         {Levels: []slog.Level{slog.LevelWarn}, Attributes: withError(nil), Optional: errorOptional},
-	"machine.stop.failed":          {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
+	"capacity.decided": {
+		Levels: []slog.Level{slog.LevelDebug},
+		Attributes: map[string]slog.Kind{
+			"runner.class": slog.KindString, "runner.capacity.granted": slog.KindBool, "runner.capacity.reason": slog.KindString,
+			"runner.capacity.cpus.free": slog.KindInt64, "runner.capacity.memory.free": slog.KindInt64,
+		},
+	},
+	"capacity.reserved":    {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.capacity.wait.duration": slog.KindFloat64}},
+	"key.file.read.failed": {Levels: []slog.Level{slog.LevelWarn}, Attributes: withError(nil), Optional: errorOptional},
+	"machine.stop.failed":  {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
 }
 
 // Check reports on t each way the record departs from its event in the catalogue: an unknown event, a level
