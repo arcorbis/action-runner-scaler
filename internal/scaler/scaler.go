@@ -348,6 +348,34 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 	}()
 }
 
+// removeDead removes the managed runners of the class that no longer run, and returns their names: none of them is
+// adopted, removed or not. A runtime that cannot name them returns none.
+func (s *Scaler) removeDead(ctx context.Context) []string {
+	lister, ok := s.config.Runtime.(runner.DeadLister)
+	if !ok {
+		return nil
+	}
+	found, err := lister.ListDead(ctx, s.config.Class.Name)
+	if err != nil {
+		s.logger.Warn("dead runners not listed", logging.Event(logging.EventRunnerDeadListFailed),
+			slog.String(logging.AttributeClass, string(s.config.Class.Name)), logging.Error(err))
+		return nil
+	}
+	var dead []string
+	for _, name := range found {
+		if name == s.config.Image || !runner.IsName(s.config.Host, s.config.Class.Name, name) {
+			continue
+		}
+		dead = append(dead, name)
+		if err := s.config.Runtime.Stop(ctx, name); err != nil {
+			s.logger.Error("runner stop failed", s.runnerAttributes(logging.EventRunnerStopFailed, name, logging.Error(err))...)
+			continue
+		}
+		s.logger.Warn("dead runner removed", s.runnerAttributes(logging.EventRunnerDeadRemoved, name)...)
+	}
+	return dead
+}
+
 // remove deletes the registration of a runner that exited before it took a job. A failure is logged and counted,
 // and does not stop the class.
 func (s *Scaler) remove(ctx context.Context, name string) bool {
@@ -406,13 +434,14 @@ func (s *Scaler) Adopt(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list the %s containers: %w", class, err)
 	}
+	dead := s.removeDead(ctx)
 	free, err := s.config.Places.Free(class)
 	if err != nil {
 		return err
 	}
 	var candidates []string
 	for _, name := range names {
-		if !s.isCounted(name) && !slices.Contains(candidates, name) {
+		if !s.isCounted(name) && !slices.Contains(candidates, name) && !slices.Contains(dead, name) {
 			candidates = append(candidates, name)
 		}
 	}

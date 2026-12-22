@@ -88,7 +88,7 @@ Each command runs on the host, as the user who owns the service. `<config>` stan
 
 `restart` unloads and loads the launch agent on macOS, and restarts the systemd user unit on Linux. The service must be running; otherwise the command names `start`.
 
-At a restart, the old process closes its message sessions, so it takes no new job. It stops each idle runner once GitHub has removed its registration, and leaves each busy runner running. The new process adopts the runners it finds, counts them in their class limit and releases each place when its runner exits. The launch agent sets `AbandonProcessGroup` and the systemd unit sets `KillMode=process`, so the service manager ends only the scaler process. An installed agent without `AbandonProcessGroup` ends the runners and the Podman machine with the scaler; `install --config <config> --force`, then `restart` with no job running, replaces it.
+At a restart, the old process closes its message sessions, so it takes no new job. It stops each idle runner once GitHub has removed its registration, and leaves each busy runner running. The new process adopts the runners it finds, counts them in their class limit and releases each place when its runner exits. A container of the class that does not run (`created`, `exited`, `stopped` or `dead`) is never adopted: the scaler removes it and logs `runner.dead.removed`. The launch agent sets `AbandonProcessGroup` and the systemd unit sets `KillMode=process`, so the service manager ends only the scaler process. An installed agent without `AbandonProcessGroup` ends the runners and the Podman machine with the scaler; `install --config <config> --force`, then `restart` with no job running, replaces it.
 
 ### Stop
 
@@ -228,6 +228,8 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.online` | INFO after GitHub accepts the runner session | `runner.id`, `runner.class`, `runner.online.duration` |
 | `runner.offline` | WARN after two minutes without an accepted session | `runner.id`, `runner.class`, `runner.offline.duration` |
 | `runner.adopted` | INFO | `runner.id`, `runner.class` |
+| `runner.dead.removed` | WARN | `runner.id`, `runner.class`; written when a container of the class that does not run was removed instead of adopted |
+| `runner.dead.list.failed` | WARN | `runner.class`, `error.type`, `exception.*`; the adoption goes on |
 | `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code`, `runner.exit.cause` on WARN |
 | `runner.container.resources` | INFO | `runner.id`, `runner.class`, sample count and duration, memory minimum, peak, mean and limit in bytes, observed OOM kills, CPU time and throttled time in seconds, and minimum, maximum and mean CPU usage in cores |
 | `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session, `runner.exit.cause` on WARN |

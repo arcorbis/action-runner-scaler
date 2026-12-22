@@ -64,6 +64,8 @@ var Catalogue = map[string]Want{
 	"runner.offline":           {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString, "runner.offline.duration": slog.KindFloat64}},
 	"runner.started":           {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
 	"runner.adopted":           {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
+	"runner.dead.removed":      {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "runner.class": slog.KindString}},
+	"runner.dead.list.failed":  {Levels: []slog.Level{slog.LevelWarn}, Attributes: withError(map[string]slog.Kind{"runner.class": slog.KindString}), Optional: errorOptional},
 	"runner.container.exited":  {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "process.exit.code": slog.KindInt64}, Optional: map[string]slog.Kind{"runner.exit.cause": slog.KindString}},
 	"runner.vm.exited":         {Levels: []slog.Level{slog.LevelInfo, slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString, "process.exit.code": slog.KindInt64}, Optional: map[string]slog.Kind{"runner.exit.cause": slog.KindString}},
 	"runner.vm.orphan.removed": {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.id": slog.KindString}},

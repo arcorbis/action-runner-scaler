@@ -850,3 +850,25 @@ func TestMachineStartCancellationLetsPodmanCleanUp(t *testing.T) {
 		t.Fatalf("Podman cleanup did not run: %v", err)
 	}
 }
+
+func TestListDeadFiltersOnTheClassAndTheStatesThatDoNotRun(t *testing.T) {
+	r := newRig(t, podmantest.Stdout+"=a\n\nb\n")
+	names, err := r.runtime.ListDead(context.Background(), "small")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a", "b"}; !slices.Equal(names, want) {
+		t.Fatalf("names = %q, want %q", names, want)
+	}
+	want := []string{"ps", "--all", "--filter", "label=action-runner-scaler.class=small",
+		"--filter", "status=created", "--filter", "status=exited", "--filter", "status=stopped", "--filter", "status=dead",
+		"--format", "{{.Names}}"}
+	assertSingleCall(t, r, want)
+}
+
+func TestListDeadFailureIsAnError(t *testing.T) {
+	r := newRig(t, podmantest.Exit+"=125", podmantest.Stderr+"=boom")
+	if names, err := r.runtime.ListDead(context.Background(), "small"); err == nil || len(names) != 0 {
+		t.Fatalf("ListDead = %q, %v, want an error and no name", names, err)
+	}
+}

@@ -270,9 +270,9 @@ func TestRunOneJobEndToEnd(t *testing.T) {
 		if n := countContaining(invocation.Environment, jitSentinel); n != 1 {
 			t.Errorf("environment %q holds the JIT configuration %d times, want once", invocation.Environment, n)
 		}
-		// Adopt lists first and starts the machine; Run then finds it running.
+		// Adopt lists the dead containers first and starts the machine; its list and Run then find it running.
 		inspect := "machine inspect --format {{.State}} " + machineName
-		wantCommands := []string{inspect, "machine start " + machineName, inspect}
+		wantCommands := []string{inspect, "machine start " + machineName, inspect, inspect}
 		if !slices.Equal(commands, wantCommands) {
 			t.Errorf("podman commands = %q, want %q", commands, wantCommands)
 		}
