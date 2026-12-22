@@ -191,14 +191,14 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 | `xsmall` | 1 | 2 GiB | 256 MiB |
 | `xsmall-hm` | 1 | 4 GiB | 256 MiB |
 | `small` | 2 | 4 GiB | 512 MiB |
-| `small-hm` | 2 | 8 GiB | 512 MiB |
+| `small-hm` | 2 | 6 GiB | 512 MiB |
 | `medium` | 3 | 6 GiB | 1 GiB |
-| `medium-hm` | 3 | 12 GiB | 1 GiB |
+| `medium-hm` | 3 | 8 GiB | 1 GiB |
 | `large` | 4 | 8 GiB | 2 GiB |
-| `large-hm` | 4 | 16 GiB | 2 GiB |
+| `large-hm` | 4 | 12 GiB | 2 GiB |
 | `xlarge` | 6 | 12 GiB | 2 GiB |
 
-The size of a class gives its CPUs. A class has 2 GiB of memory per CPU. The suffix `-hm` doubles the memory of its size.
+The size of a class gives its CPUs. A class has 2 GiB of memory per CPU. The suffix `-hm` doubles the memory of its size, up to the memory of the next size: no job measured on the hosts uses more.
 
 ### Capacity and placement
 

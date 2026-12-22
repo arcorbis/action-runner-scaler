@@ -17,11 +17,11 @@ func TestLookupReturnsTheLimitsOfEachClass(t *testing.T) {
 		{"xsmall", 1, 2048},
 		{"xsmall-hm", 1, 4096},
 		{"small", 2, 4096},
-		{"small-hm", 2, 8192},
+		{"small-hm", 2, 6144},
 		{"medium", 3, 6144},
-		{"medium-hm", 3, 12288},
+		{"medium-hm", 3, 8192},
 		{"large", 4, 8192},
-		{"large-hm", 4, 16384},
+		{"large-hm", 4, 12288},
 		{"xlarge", 6, 12288},
 	}
 	for _, c := range cases {
@@ -85,19 +85,29 @@ func TestAllListsTheClassesFromTheSmallestToTheLargest(t *testing.T) {
 	}
 }
 
-func TestEachClassHasTwoGiBPerCPUAndTheHighMemoryVariantDoublesIt(t *testing.T) {
+func TestEachClassHasTwoGiBPerCPUAndTheHighMemoryVariantDoublesItUpToTheNextSize(t *testing.T) {
+	var sizes []runner.Class
+	for _, class := range runner.Classes() {
+		if !strings.HasSuffix(string(class.Name), runner.HighMemorySuffix) {
+			sizes = append(sizes, class)
+		}
+	}
 	for _, class := range runner.Classes() {
 		base, highMemory := strings.CutSuffix(string(class.Name), runner.HighMemorySuffix)
 		want := 2048 * class.CPUs
 		if highMemory {
-			want *= 2
-			found, err := runner.LookupClass(base)
-			if err != nil {
-				t.Fatalf("%s has no base class: %v", class.Name, err)
+			i := slices.IndexFunc(sizes, func(size runner.Class) bool { return string(size.Name) == base })
+			if i < 0 {
+				t.Fatalf("%s has no base class", class.Name)
 			}
+			found := sizes[i]
 			if found.CPUs != class.CPUs || found.ShmMiB != class.ShmMiB {
 				t.Errorf("%s = %+v, want the CPUs and shared memory of %+v", class.Name, class, found)
 			}
+			if i+1 == len(sizes) {
+				t.Fatalf("%s has no next size to cap its memory", class.Name)
+			}
+			want = min(2*found.MemoryMiB, sizes[i+1].MemoryMiB)
 		}
 		if class.MemoryMiB != want {
 			t.Errorf("%s memory = %d MiB, want %d", class.Name, class.MemoryMiB, want)

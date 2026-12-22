@@ -68,7 +68,7 @@ func TestNewAllocatorRefusesAnInvalidConfiguration(t *testing.T) {
 		{"no CPU", runner.Capacity{MemoryGiB: 8}, []runner.ClassName{"xsmall"}, "0 CPUs, want at least 1"},
 		{"no memory", runner.Capacity{CPUs: 4}, []runner.ClassName{"xsmall"}, "0 GiB of memory, want at least 1"},
 		{"class with too many CPUs", mac, []runner.ClassName{"xsmall", "xlarge"}, "xlarge"},
-		{"class with too much memory", mac, []runner.ClassName{"medium-hm"}, "medium-hm"},
+		{"class with too much memory", mac, []runner.ClassName{"large-hm"}, "large-hm"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -84,7 +84,7 @@ func TestNewAllocatorRefusesAnInvalidConfiguration(t *testing.T) {
 }
 
 func TestHoldsIsTheNumberOfRunnersOfTheClassAloneInTheCapacity(t *testing.T) {
-	cases := map[runner.ClassName]int{"xsmall": 4, "xsmall-hm": 2, "small": 2, "medium": 1, "medium-hm": 0, "xlarge": 0}
+	cases := map[runner.ClassName]int{"xsmall": 4, "xsmall-hm": 2, "small": 2, "medium": 1, "medium-hm": 1, "large-hm": 0, "xlarge": 0}
 	for name, want := range cases {
 		class, err := runner.LookupClass(string(name))
 		if err != nil {

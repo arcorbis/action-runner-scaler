@@ -50,19 +50,21 @@ type Class struct {
 	ShmMiB int
 }
 
-// HighMemorySuffix ends the name of a class with twice the memory of the class of the same size.
+// HighMemorySuffix ends the name of a class with more memory than the class of the same size: twice its memory, at most
+// the memory of the next size.
 const HighMemorySuffix = "-hm"
 
-// classes gives each size its number of CPUs and 2 GiB of memory per CPU. The variant with HighMemorySuffix doubles the memory.
+// classes gives each size its number of CPUs and 2 GiB of memory per CPU. The variant with HighMemorySuffix doubles the memory,
+// up to the memory of the next size, which no observed job exceeds.
 var classes = []Class{
 	podmanClass("xsmall", 1, 2048, 256),
 	podmanClass("xsmall"+HighMemorySuffix, 1, 4096, 256),
 	podmanClass("small", 2, 4096, 512),
-	podmanClass("small"+HighMemorySuffix, 2, 8192, 512),
+	podmanClass("small"+HighMemorySuffix, 2, 6144, 512),
 	podmanClass("medium", 3, 6144, 1024),
-	podmanClass("medium"+HighMemorySuffix, 3, 12288, 1024),
+	podmanClass("medium"+HighMemorySuffix, 3, 8192, 1024),
 	podmanClass("large", 4, 8192, 2048),
-	podmanClass("large"+HighMemorySuffix, 4, 16384, 2048),
+	podmanClass("large"+HighMemorySuffix, 4, 12288, 2048),
 	podmanClass("xlarge", 6, 12288, 2048),
 }
 
