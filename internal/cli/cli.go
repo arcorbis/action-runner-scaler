@@ -179,10 +179,10 @@ func Main(ctx context.Context, args []string, deps Dependencies, stderr io.Write
 	return 1
 }
 
-// Run executes the command line: `run --config <path>`, `install --config <path> [--force]`, `update [--version vX.Y.Z] [--no-restart]`, `stop --config <path> --force`, `kill-all --config <path> --force`, or `version`. Logs go to stderr as JSON.
+// Run executes the command line: `run --config <path>`, `install --config <path> [--force]`, `start`, `restart`, `update [--version vX.Y.Z] [--no-restart]`, `stop --config <path> --force`, `kill-all --config <path> --force`, or `version`. Logs go to stderr as JSON.
 // run returns nil once a cancel of ctx stopped every class, and otherwise the first error of a class, wrapped in ErrReported once logged.
 func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer) error {
-	const usage = "want run --config <path>, install --config <path> [--force], update [--version vX.Y.Z] [--no-restart], stop --config <path> --force, kill-all --config <path> --force, or version"
+	const usage = "want run --config <path>, install --config <path> [--force], start, restart, update [--version vX.Y.Z] [--no-restart], stop --config <path> --force, kill-all --config <path> --force, or version"
 	if len(args) == 0 {
 		return errors.New("missing command: " + usage)
 	}
@@ -197,6 +197,16 @@ func Run(ctx context.Context, args []string, deps Dependencies, stderr io.Writer
 		return installService(args[1:], deps, stderr)
 	case "update":
 		return updateService(ctx, args[1:], deps, stderr)
+	case "start", "restart":
+		control := startService
+		if args[0] == "restart" {
+			control = restartService
+		}
+		err := control(ctx, args[1:], deps, stderr)
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
 	case "kill-all", "stop":
 		err := killAll(ctx, args[0], args[1:], deps, stderr)
 		if errors.Is(err, flag.ErrHelp) {

@@ -86,6 +86,9 @@ func TestStopWaitsForLaunchdBeforeRemovingRunners(t *testing.T) {
 				RunCommand: func(_ context.Context, name string, args ...string) error {
 					call := strings.Join(append([]string{name}, args...), " ")
 					calls = append(calls, call)
+					if len(calls) == 1 {
+						return nil
+					}
 					if !stopped {
 						return errors.New("bootout failed")
 					}
@@ -106,7 +109,7 @@ func TestStopWaitsForLaunchdBeforeRemovingRunners(t *testing.T) {
 			path := writeConfig(t, "/unused/app-key", map[string]int{"small": 1}, "")
 			err := cli.Run(t.Context(), []string{"stop", "--config", path, "--force"}, deps, io.Discard)
 			if !stopped {
-				if err == nil || !strings.Contains(err.Error(), "bootout failed") || len(calls) != 1 {
+				if err == nil || !strings.Contains(err.Error(), "bootout failed") || len(calls) != 2 {
 					t.Fatalf("failed stop: error = %v, calls = %v", err, calls)
 				}
 				return
@@ -115,7 +118,7 @@ func TestStopWaitsForLaunchdBeforeRemovingRunners(t *testing.T) {
 				t.Fatal(err)
 			}
 			target := " gui/501/io.github.arcorbis.action-runner-scaler"
-			if want := []string{"launchctl bootout" + target, "launchctl print" + target, "launchctl print" + target}; !slices.Equal(calls, want) {
+			if want := []string{"launchctl print" + target, "launchctl bootout" + target, "launchctl print" + target, "launchctl print" + target}; !slices.Equal(calls, want) {
 				t.Errorf("service calls = %v, want %v", calls, want)
 			}
 			if got := pod.Stopped(); !slices.Equal(got, []string{name}) {

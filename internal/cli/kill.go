@@ -106,13 +106,27 @@ func stopService(ctx context.Context, deps Dependencies) error {
 		if uid == 0 {
 			return errors.New("run stop as the user who owns the launch agent")
 		}
+		// An agent that launchd does not hold is already stopped.
+		wait := launchd.WaitCommand(uid)
+		if deps.RunCommand(ctx, wait[0], wait[1:]...) != nil {
+			return nil
+		}
 		command := launchd.StopCommand(uid)
 		if err := deps.RunCommand(ctx, command[0], command[1:]...); err != nil {
 			return err
 		}
 		return waitForLaunchdUnload(ctx, deps)
 	case "linux":
-		return deps.RunCommand(ctx, "systemctl", "--user", "stop", systemd.UnitName)
+		err := deps.RunCommand(ctx, "systemctl", "--user", "stop", systemd.UnitName)
+		if err == nil {
+			return nil
+		}
+		// A unit that the user manager does not know is not installed, so nothing runs.
+		check := systemd.CheckCommands()[0]
+		if deps.RunCommand(ctx, check[0], check[1:]...) != nil {
+			return nil
+		}
+		return err
 	default:
 		return fmt.Errorf("unsupported operating system %q", deps.GOOS)
 	}

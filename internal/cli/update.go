@@ -78,7 +78,7 @@ func updateService(ctx context.Context, args []string, deps Dependencies, stderr
 		return fmt.Errorf("the binary is installed but the service did not restart: %w", err)
 	}
 	if deps.GOOS == "darwin" {
-		return restartLaunchd(ctx, deps, commands[0], commands[1])
+		return restartLaunchd(ctx, deps, commands[0], commands[1], "the binary is installed but the service did not restart")
 	}
 	for i, command := range commands {
 		if err := deps.RunCommand(ctx, command[0], command[1:]...); err != nil {
@@ -94,22 +94,27 @@ func updateService(ctx context.Context, args []string, deps Dependencies, stderr
 
 // restartLaunchd boots the agent out, waits until launchd has unloaded it, then boots it in again.
 // launchd can still hold the agent after bootout returns, and a bootstrap run then fails, so bootstrap is retried.
-func restartLaunchd(ctx context.Context, deps Dependencies, bootout, bootstrap []string) error {
+func restartLaunchd(ctx context.Context, deps Dependencies, bootout, bootstrap []string, failure string) error {
 	bootstrapLine := strings.Join(bootstrap, " ")
 	if err := deps.RunCommand(ctx, bootout[0], bootout[1:]...); err != nil {
-		return fmt.Errorf("the binary is installed but the service did not restart; run %q: %w",
+		return fmt.Errorf("%s; run %q: %w", failure,
 			strings.Join(bootout, " ")+" && "+bootstrapLine, err)
 	}
 	if err := waitForLaunchdUnload(ctx, deps); err != nil {
-		return fmt.Errorf("the binary is installed but the service did not restart: %w; run %q", err, bootstrapLine)
+		return fmt.Errorf("%s: %w; run %q", failure, err, bootstrapLine)
 	}
+	return bootstrapLaunchd(ctx, deps, bootstrap, failure)
+}
+
+// bootstrapLaunchd loads the agent, retrying while launchd still holds an earlier instance.
+func bootstrapLaunchd(ctx context.Context, deps Dependencies, bootstrap []string, failure string) error {
 	for try := 1; ; try++ {
 		err := deps.RunCommand(ctx, bootstrap[0], bootstrap[1:]...)
 		if err == nil {
 			return nil
 		}
 		if try == launchd.BootstrapTries {
-			return fmt.Errorf("the binary is installed but the service did not restart; run %q: %w", bootstrapLine, err)
+			return fmt.Errorf("%s; run %q: %w", failure, strings.Join(bootstrap, " "), err)
 		}
 		if err := deps.Sleep(ctx, launchd.BootstrapRetryDelay); err != nil {
 			return fmt.Errorf("retry the bootstrap: %w", err)
