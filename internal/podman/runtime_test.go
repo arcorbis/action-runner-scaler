@@ -861,7 +861,7 @@ func TestListDeadFiltersOnTheClassAndTheStatesThatDoNotRun(t *testing.T) {
 		t.Fatalf("names = %q, want %q", names, want)
 	}
 	want := []string{"ps", "--all", "--filter", "label=action-runner-scaler.class=small",
-		"--filter", "status=created", "--filter", "status=exited", "--filter", "status=stopped", "--filter", "status=dead",
+		"--filter", "status=created", "--filter", "status=exited", "--filter", "status=stopped",
 		"--format", "{{.Names}}"}
 	assertSingleCall(t, r, want)
 }

@@ -178,10 +178,11 @@ func names(output string) []string {
 	return found
 }
 
-// ListDead returns the names of the containers of a size class that do not run: created, exited, stopped or dead.
+// ListDead returns the names of the containers of a size class that do not run: created, exited or stopped.
+// Podman refuses the whole command for a state it does not know, such as the dead of Docker.
 func (r *Runtime) ListDead(ctx context.Context, class runner.ClassName) ([]string, error) {
 	output, err := r.output(ctx, "ps", "--all", "--filter", "label="+ClassLabel+"="+string(class),
-		"--filter", "status=created", "--filter", "status=exited", "--filter", "status=stopped", "--filter", "status=dead",
+		"--filter", "status=created", "--filter", "status=exited", "--filter", "status=stopped",
 		"--format", "{{.Names}}")
 	if err != nil {
 		return nil, fmt.Errorf("list dead containers of class %s: %w", class, err)
