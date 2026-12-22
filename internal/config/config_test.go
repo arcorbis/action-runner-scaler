@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,7 +107,7 @@ func TestLoadReadsEveryField(t *testing.T) {
 		KeyFile:         "/var/lib/example/app-key.pem",
 		Podman: config.Podman{
 			Path:             "/opt/example/bin/podman",
-			Environment:      []string{"PATH=/usr/bin:/bin", "HOME=/home/runner"},
+			Environment:      []string{"PATH=/usr/bin:/bin", "HOME=/home/runner", "CONTAINER_CONNECTION=example-machine"},
 			Machine:          "example-machine",
 			MachineIdleDelay: 10 * time.Minute,
 		},
@@ -151,6 +152,39 @@ func TestLoadWithoutMachineLeavesItEmpty(t *testing.T) {
 	}
 	if got.Podman.Machine != "" || got.Podman.MachineIdleDelay != 0 {
 		t.Fatalf("Podman machine = %q, %v, want none", got.Podman.Machine, got.Podman.MachineIdleDelay)
+	}
+}
+
+func TestLoadPinsPodmanToTheMachine(t *testing.T) {
+	base := []any{"PATH=/usr/bin:/bin", "HOME=/home/runner"}
+	for _, test := range []struct {
+		name    string
+		machine bool
+		extra   []any
+		want    []string
+	}{
+		{"machine", true, nil, []string{"CONTAINER_CONNECTION=example-machine"}},
+		{"no machine", false, nil, nil},
+		{"connection given", true, []any{"CONTAINER_CONNECTION=other"}, []string{"CONTAINER_CONNECTION=other"}},
+		{"host given", true, []any{"CONTAINER_HOST=unix:///run/example.sock"}, []string{"CONTAINER_HOST=unix:///run/example.sock"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree := document(t)
+			podman := tree["podman"].(map[string]any)
+			podman["environment"] = append(slices.Clone(base), test.extra...)
+			if !test.machine {
+				delete(podman, "machine")
+				delete(podman, "machine_idle_delay")
+			}
+			got, err := loadString(t, encode(t, tree))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			want := append([]string{"PATH=/usr/bin:/bin", "HOME=/home/runner"}, test.want...)
+			if !slices.Equal(got.Podman.Environment, want) {
+				t.Fatalf("Podman environment = %q, want %q", got.Podman.Environment, want)
+			}
+		})
 	}
 }
 
