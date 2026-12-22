@@ -116,7 +116,7 @@ flowchart TB
 
 | Package | Role |
 |---|---|
-| `cli` | Commands `run`, `install`, `update` and `version` |
+| `cli` | Commands `run`, `install`, `start`, `restart`, `update`, `stop`, `kill-all` and `version` |
 | `config` | The configuration file of a host |
 | `credentials` | The App key from a file, and the JWT of the App signed with it |
 | `github` | Client, scale sets, message sessions, listeners and runner registrations |

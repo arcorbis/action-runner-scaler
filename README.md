@@ -51,7 +51,7 @@ chmod +x action-runner-scaler_linux_arm64
 
 ## Service
 
-`action-runner-scaler install --config /absolute/path/config.json` writes the current user's launchd agent on macOS or systemd user unit on Linux. The command prints the service manager command for loading the unit. The `--force` flag replaces an existing unit. On macOS, regenerate and reload an existing agent to apply changes to its property list.
+`action-runner-scaler install --config /absolute/path/config.json` writes the current user's launchd agent on macOS or systemd user unit on Linux. The command prints the service manager command for loading the unit; `start` runs it. The `--force` flag replaces an existing unit. On macOS, regenerate and reload an existing agent to apply changes to its property list.
 
 The binary and configuration paths must be absolute. On Linux, these paths cannot contain whitespace, control characters or `%`.
 
@@ -59,6 +59,61 @@ Once loaded, the unit starts the scaler at each login, so a restart of the host 
 
 - On macOS, the launchd agent sets `RunAtLoad` and `KeepAlive`. launchd restarts the scaler whenever it exits, at most once every 30 seconds.
 - On Linux, the systemd user unit is wanted by `default.target` and restarts on failure after 30 seconds. A user unit starts at boot, before any login, only when lingering is on for its user (`loginctl enable-linger <user>`).
+
+A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `runner.class.paused` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs each step as `repair.step.done` or `repair.step.failed` without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
+
+A runner that exits before it takes a job, an early exit or an idle stop, stays registered on GitHub, offline. The scaler finds it by name in its scale set, removes it and logs `runner.removed`; a failed removal logs `runner.remove.failed` and the class keeps serving. An adopted runner, and a runner that exits after the scaler was cancelled, is left to GitHub, which removes an ephemeral runner that stays offline for more than a day.
+
+Ansible provisions the service user and the configuration directories. A sync outside the scaler writes the key file that `key_file` names.
+
+## Operate
+
+Each command runs on the host, as the user who owns the service. `<config>` stands for the absolute path of the configuration file.
+
+| Task | Command | Jobs in progress |
+|---|---|---|
+| Install the service, or replace its unit | `action-runner-scaler install --config <config> [--force]` | Not affected |
+| Start the service | `action-runner-scaler start` | None run |
+| Restart the service | `action-runner-scaler restart` | Keep running |
+| Update to the latest release | `action-runner-scaler update` | Keep running |
+| Stop the service and remove its runners | `action-runner-scaler stop --config <config> --force` | Interrupted |
+| Remove the runners, service left running | `action-runner-scaler kill-all --config <config> --force` | Interrupted |
+| Print the version | `action-runner-scaler version` | Not affected |
+
+### Start
+
+`start` loads the launch agent that `install` wrote (`launchctl bootstrap`) on macOS, and starts the systemd user unit on Linux. A loaded agent is left as it is, and the command prints `already running`. Without an installed unit, the command fails and names `install`.
+
+### Restart
+
+`restart` unloads and loads the launch agent on macOS, and restarts the systemd user unit on Linux. The service must be running; otherwise the command names `start`.
+
+At a restart, the old process closes its message sessions, so it takes no new job. It stops each idle runner once GitHub has removed its registration, and leaves each busy runner running. The new process adopts the runners it finds, counts them in their class limit and releases each place when its runner exits. The launch agent sets `AbandonProcessGroup` and the systemd unit sets `KillMode=process`, so the service manager ends only the scaler process. An installed agent without `AbandonProcessGroup` ends the runners and the Podman machine with the scaler; `install --config <config> --force`, then `restart` with no job running, replaces it.
+
+### Stop
+
+`stop --config <config> --force` stops the service, waits until it has exited, then removes the runners of this host: its Podman containers and its Tart clones. Their jobs are interrupted, and GitHub reports them as failed. A stopped Podman machine stays stopped. A service that is already stopped or not installed is no error. `start` serves jobs again.
+
+`kill-all --config <config> --force` removes the same runners and leaves the service running. Base images and other workloads stay in place. `restart` serves jobs again.
+
+### Sleep and wake
+
+The scaler compares the wall clock with the monotonic clock every 30 seconds. A gap above 1 minute is a sleep of the host, and the scaler logs `host.resumed`. It stops each idle runner once GitHub has removed its registration or holds none, and leaves each busy runner running. It reads the clock of the Podman machine: a lag above 30 seconds logs `machine.clock.skewed`, and the machine restarts once no runner is busy (`machine.restarted`). A machine found stopped while runners run logs `machine.lost` and starts again. Fresh runners start after that, and `host.recovered` marks the first one online. No command is needed.
+
+### State and logs
+
+| | macOS | Linux |
+|---|---|---|
+| State and process ID | `launchctl print gui/$(id -u)/io.github.arcorbis.action-runner-scaler` | `systemctl --user status action-runner-scaler.service` |
+| Log | `~/Library/Logs/action-runner-scaler/stderr.log` | `journalctl --user -u action-runner-scaler.service` |
+
+The log holds one JSON object per line ([Logs](#logs)). The following command prints the failures of a log file, one per line:
+
+```sh
+jq -c 'select(.severity_number >= 17) | {timestamp, event_name, body, error: .attributes["exception.message"]}' ~/Library/Logs/action-runner-scaler/stderr.log
+```
+
+### Update
 
 `action-runner-scaler update [--version vX.Y.Z] [--no-restart]` replaces the running binary with a release of `arcorbis/action-runner-scaler` and restarts the service. Before it installs anything, the command checks that the user can restart the service, with the file of the launch agent or of the systemd unit and the read-only commands `launchctl print gui/<uid>/io.github.arcorbis.action-runner-scaler` (macOS) or `systemctl --user cat action-runner-scaler.service` (Linux), and installs nothing otherwise; root is refused on macOS. Without `--version`, the command installs the latest release. The command prints `already at <tag>` and changes nothing when the binary already is that release. A binary that does not carry a release tag, such as a development build, always updates.
 
@@ -70,16 +125,6 @@ The command checks the release before it installs it:
 A failed check installs nothing. The command writes the new binary next to the old one and renames it over the old one, so the old binary stays in place on any failure. The `--no-restart` flag skips the restart. The restart runs `launchctl bootout gui/<uid>/io.github.arcorbis.action-runner-scaler`, then `launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/io.github.arcorbis.action-runner-scaler.plist` on macOS, and `systemctl --user restart action-runner-scaler.service` on Linux. On macOS the restart unloads and loads the launch agent again, because launchd keeps the code requirement of the binary it loaded and refuses a replaced binary on `kickstart`.
 
 A host without network access to the GitHub API installs the release binary over the old one by hand and runs the restart command above.
-
-Stop the scaler service before running `action-runner-scaler stop --config /absolute/path/config.json --force` stops the service and removes its runners.
-
-`action-runner-scaler kill-all --config /absolute/path/config.json --force`. This interrupts jobs on the host’s managed Podman containers and configured Tart clones. The command leaves base images and unrelated workloads in place. Restart the service to accept jobs again.
-
-A class whose runners keep exiting before they take a job is paused. An early exit is the exit of a runner that took no job and that the scaler did not stop. After 3 consecutive early exits, the scaler logs `runner.class.paused` at ERROR, starts no runner of that class and leaves its jobs queued on GitHub. On entering the pause, it runs `podman system check --repair` and `podman pull <image>`, and logs each step as `repair.step.done` or `repair.step.failed` without stopping. The first pause lasts 1 minute and each new pause doubles, up to 30 minutes. A runner that takes a job resets the count and the pause length.
-
-A runner that exits before it takes a job, an early exit or an idle stop, stays registered on GitHub, offline. The scaler finds it by name in its scale set, removes it and logs `runner.removed`; a failed removal logs `runner.remove.failed` and the class keeps serving. An adopted runner, and a runner that exits after the scaler was cancelled, is left to GitHub, which removes an ephemeral runner that stays offline for more than a day.
-
-Ansible provisions the service user and the configuration directories. A sync outside the scaler writes the key file that `key_file` names.
 
 ## Configuration
 
