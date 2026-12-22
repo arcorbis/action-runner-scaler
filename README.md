@@ -88,7 +88,7 @@ Each command runs on the host, as the user who owns the service. `<config>` stan
 
 `restart` unloads and loads the launch agent on macOS, and restarts the systemd user unit on Linux. The service must be running; otherwise the command names `start`.
 
-At a restart, the old process closes its message sessions, so it takes no new job. It stops each idle runner once GitHub has removed its registration, and leaves each busy runner running. The new process adopts the runners it finds, counts them in their class limit and releases each place when its runner exits. A container of the class that does not run (`created`, `exited`, `stopped` or `dead`) is never adopted: the scaler removes it and logs `runner.dead.removed`. The launch agent sets `AbandonProcessGroup` and the systemd unit sets `KillMode=process`, so the service manager ends only the scaler process. An installed agent without `AbandonProcessGroup` ends the runners and the Podman machine with the scaler; `install --config <config> --force`, then `restart` with no job running, replaces it.
+At a restart, the old process closes its message sessions, so it takes no new job. It stops each idle runner once GitHub has removed its registration, and leaves each busy runner running. The new process adopts the runners it finds, counts them against the capacity, even beyond it, and frees their CPUs and memory when each runner exits. A container of the class that does not run (`created`, `exited`, `stopped` or `dead`) is never adopted: the scaler removes it and logs `runner.dead.removed`. The launch agent sets `AbandonProcessGroup` and the systemd unit sets `KillMode=process`, so the service manager ends only the scaler process. An installed agent without `AbandonProcessGroup` ends the runners and the Podman machine with the scaler; `install --config <config> --force`, then `restart` with no job running, replaces it.
 
 ### Stop
 
@@ -200,7 +200,41 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 
 The size of a class gives its CPUs. A class has 2 GiB of memory per CPU. The suffix `-hm` doubles the memory of its size.
 
-Every runner has four labels: `self-hosted`, its system, its architecture and its size. A runner of a size class has `self-hosted`, `Linux`, the architecture and `<class>`. A runner of the `macos` class runs in a macOS VM and has `self-hosted`, `macOS`, the architecture and `medium`. A job asks for `self-hosted`, the size and the system it needs, for example `runs-on: [self-hosted, Linux, small]`; GitHub compares labels without regard to case.
+### Capacity and placement
+
+`capacity` is the budget of CPUs and memory that the runners of the listed classes share. It leaves room for the host itself: on a Mac, it is part of the Podman machine. A class whose single runner does not fit in `capacity` is refused. Two examples:
+
+| Host | `capacity` | Runners that fit at once, for example |
+|---|---|---|
+| Mac | `{"cpus": 6, "memory_gib": 9}` | 4 `xsmall`; 1 `small` and 2 `xsmall`; 1 `medium` and 1 `xsmall` |
+| Lab CI VM | `{"cpus": 8, "memory_gib": 16}` | 8 `xsmall`; 2 `large`; 1 `xlarge` and 1 `small` |
+
+Each scale set has a maximum of the runners of its class that `capacity` holds alone. The classes have no maximum of their own: they take from the same budget.
+
+At each request for a runner, the scaler chooses the waiting jobs to start now. It looks at the jobs that wait in every listed class and at the budget left, and picks the set of jobs that fits with the highest total value: an exact two-dimensional knapsack over CPUs and GiB. The value of a job is `(job CPUs / capacity CPUs + job GiB / capacity GiB) × (1 + wait / 2 minutes)`. The value follows the size of a job, so the choice does not favour small jobs, and it grows with the wait. A runner of a class starts only when the chosen set holds a job of that class.
+
+A job that never fits could wait forever behind smaller ones. Once the oldest waiting job has waited more than 5 minutes, the scaler starts no runner of another class until that job starts, and logs `capacity.reserved`. The budget then frees up as runners exit.
+
+The scaler sees the number of jobs that wait in each class, not the jobs themselves. It stamps each new waiting job when the count of its class rises, and removes the oldest stamp when the count falls or a runner starts. The wait of a job is the age of its stamp.
+
+A runner exit frees its CPUs and memory and makes every class try again at once, without a message from its scale set. A runner that held a job and exits lowers the count of its class until the next message, so its finished job starts no runner. A paused class counts no waiting job and holds back no other class. The `macos` class stays outside the budget: `macos.max_runners` limits its VMs.
+
+### Labels
+
+Every runner has four labels: `self-hosted`, its system, its architecture and its size. A runner of a size class has `self-hosted`, `Linux`, the architecture and `<class>`. A runner of the `macos` class runs in a macOS VM and has `self-hosted`, `macOS`, the architecture and `medium`. A job asks for `self-hosted`, the size and the system it needs, for example `runs-on: [self-hosted, Linux, xsmall-hm]`; GitHub compares labels without regard to case. A host serves only the classes its configuration lists.
+
+### Upgrade to 3.0.0
+
+Release 3.0.0 replaces the map of class to maximum with `capacity` and a list of classes. A file with the map form fails to load, and the error names the change.
+
+| Before 3.0.0 | From 3.0.0 |
+|---|---|
+| `"classes": {"small": 4, "medium": 2, "large": 1}` | `"capacity": {"cpus": 8, "memory_gib": 16}, "classes": ["xsmall", "xsmall-hm", "small", "medium", "large"]` |
+
+`small`, `medium` and `large` keep their labels, so the jobs that ask for them keep a runner. `small` becomes 2 CPUs and 4 GiB, `medium` 3 CPUs and 6 GiB, and `large` stays 4 CPUs and 8 GiB. The order of the upgrade:
+
+1. Update each host and its configuration. Keep `small`, `medium` and `large` in `classes`, and add `xsmall` and `xsmall-hm`.
+2. Once the hosts serve the new classes, move the light jobs of the other repositories to `xsmall`, and semgrep to `xsmall-hm`.
 
 ## Logs
 
@@ -267,6 +301,8 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `machine.stopped` | INFO | `runner.machine.name` |
 | `machine.list.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
 | `machine.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*` |
+| `capacity.decided` | DEBUG | `runner.class`, `runner.capacity.granted`, `runner.capacity.reason` (`planned`, `not_planned`, `no_room`, `reserved`), `runner.capacity.cpus.free`, `runner.capacity.memory.free` (bytes); written at each request for a runner of a container class |
+| `capacity.reserved` | WARN | `runner.class`, `runner.capacity.wait.duration`; written when the oldest waiting job has waited more than 5 minutes and the budget is kept for its class |
 | `key.file.read.failed` | WARN | `error.type`, `exception.*`; written once per streak of failed reads of `key_file`, when the scaler signs with the last good key |
 
 A skewed machine is restarted after its runners exit. Other containers keep the machine running. Podman recovery retries every 30 seconds while other containers are running.
@@ -293,7 +329,7 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 | Metric | Type | Labels |
 |---|---|---|
 | `cicd_worker_count` | gauge, read at the scrape | `runner_class`, `cicd_worker_state` (`available`, `busy`) |
-| `runner_scaler_max_runners` | gauge | `runner_class` |
+| `runner_scaler_max_runners` | gauge, the runners of the class that the capacity holds alone, or `macos.max_runners` | `runner_class` |
 | `runner_scaler_class_paused` | gauge, 1 while the class is paused after early exits, 0 otherwise | `runner_class` |
 | `runner_scaler_job_queue_duration_seconds` | histogram, buckets 1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600 | `runner_class`, `vcs_repository_name` |
 | `runner_scaler_job_duration_seconds` | histogram, buckets 10, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200 | `runner_class`, `vcs_repository_name`, `cicd_pipeline_task_run_result` |
@@ -306,7 +342,7 @@ With a `metrics` object, `run` serves `GET /metrics` in the Prometheus text form
 | `cicd_system_errors_total` | counter | `cicd_system_component` (`listener`, `registration`, `podman`, `tart`), `error_type` (the `error.type` of the log line) |
 | `runner_scaler_build_info` | gauge, always 1 | `version` |
 
-A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` when the scaler stopped an idle runner, `surplus` when it retired an idle runner above the class limit, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
+A job without a known duration adds no observation to its histogram. The reason of a runner exit is `job` when the runner held a job, `idle` when the scaler stopped an idle runner, `surplus` when it retired an idle runner that no job waits for or that the capacity does not hold, `shutdown` when `run` ended, and `early` otherwise. No label holds a runner name or ID, a run or job ID, a job or workflow name, a branch, a host name or an address.
 
 In a container, `metrics.listen` is `0.0.0.0:<port>`, and the port is published on `127.0.0.1` of the host only.
 
