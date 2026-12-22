@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.0.1](https://github.com/arcorbis/action-runner-scaler/compare/v3.0.0...v3.0.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **scaler:** keep the queued jobs once a runner exits ([#182](https://github.com/arcorbis/action-runner-scaler/issues/182)) ([2ed17c5](https://github.com/arcorbis/action-runner-scaler/commit/2ed17c5a6690ce6efe361711dc79aa4f55fd472b))
+
 ## [3.0.0](https://github.com/arcorbis/action-runner-scaler/compare/v2.2.0...v3.0.0) (2026-12-22)
 
 
