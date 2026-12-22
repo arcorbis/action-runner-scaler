@@ -48,6 +48,7 @@ func TestContainerResourcesExposeBoundedPrometheusSeries(t *testing.T) {
 	registry.ContainerResources("medium", runner.ContainerResources{
 		Samples: 2, MemoryMinBytes: 1024, MemoryMeanBytes: 1536, MemoryPeakBytes: 2048,
 		CPUMinCores: 1, CPUMeanCores: 1.5, CPUMaxCores: 2,
+		WorkingSetKnown: true, WorkingSetPeakBytes: 768, WorkingSetMeanBytes: 640,
 	})
 	families, err := registry.Gatherer().Gather()
 	if err != nil {
@@ -62,6 +63,7 @@ func TestContainerResourcesExposeBoundedPrometheusSeries(t *testing.T) {
 	}
 	want := map[string]observation{
 		memory + "/minimum": {1536, 2}, memory + "/mean": {1536, 1}, memory + "/peak": {3072, 2},
+		memory + "/working_set_peak": {768, 1}, memory + "/working_set_mean": {640, 1},
 		cpu + "/minimum": {1, 1}, cpu + "/mean": {1.5, 1}, cpu + "/maximum": {2, 1},
 		oom: {sum: 2},
 	}
