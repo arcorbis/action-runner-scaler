@@ -67,12 +67,13 @@ func TestAStartRemovesTheContainersThatRunNothing(t *testing.T) {
 	h.expected = []string{"runner.dead.removed"}
 	h.leave(t, "small", "aaaaaaaa", false)
 	h.leave(t, "small", "bbbbbbbb", true)
+	loseStorage(t, h.leave(t, "small", "cccccccc", false))
 	h.serve(t, 1)
 	if got := h.containers(t, "--all"); len(got) != 0 {
 		t.Errorf("containers %q are left, want none", got)
 	}
-	if got := len(h.logs.events("runner.dead.removed")); got != 2 {
-		t.Errorf("%d removals logged, want 2", got)
+	if got := len(h.logs.events("runner.dead.removed")); got != 3 {
+		t.Errorf("%d removals logged, want 3", got)
 	}
 	h.service.queue(t, h.name+"-small", 1)
 	h.finish(t, h.next(t))
@@ -114,7 +115,7 @@ func TestKillAllRemovesTheRunningAndTheDeadContainers(t *testing.T) {
 	h.service.queue(t, h.name+"-small", 1)
 	h.next(t)
 	stop()
-	h.leave(t, "small", "aaaaaaaa", false)
+	loseStorage(t, h.leave(t, "small", "aaaaaaaa", false))
 	stdout, err := h.command(t, "kill-all")
 	if err != nil {
 		t.Fatalf("kill-all = %v, want nil", err)

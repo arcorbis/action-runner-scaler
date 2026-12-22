@@ -145,16 +145,49 @@ func (r *Runtime) Stop(ctx context.Context, name string) error {
 	}
 
 	// A stale container may appear in ps even though the store cannot resolve its name.
-	filter := "name=^" + regexp.QuoteMeta(name) + "$"
-	output, err := r.output(ctx, "ps", "--all", "--no-trunc", "--filter", filter, "--format", "{{.ID}}")
-	id := strings.TrimSpace(output)
-	if _, decodeErr := hex.DecodeString(id); err == nil && decodeErr == nil && len(id) == 64 {
+	id, err := r.containerID(ctx, name)
+	if id != "" {
 		_, err = r.output(ctx, "rm", "--force", "--ignore", "--", id)
 		if err == nil {
 			return nil
 		}
+		if r.MachineName != "" && notKnown(err) {
+			if err = r.removeInMachine(ctx, name, id); err == nil {
+				return nil
+			}
+		}
 	}
 	return fmt.Errorf("stop container %s: %w", name, errors.Join(removeErr, err))
+}
+
+// containerID returns the full ID of the container of that name, or nothing when ps lists none.
+func (r *Runtime) containerID(ctx context.Context, name string) (string, error) {
+	filter := "name=^" + regexp.QuoteMeta(name) + "$"
+	output, err := r.output(ctx, "ps", "--all", "--no-trunc", "--filter", filter, "--format", "{{.ID}}")
+	id := strings.TrimSpace(output)
+	if _, decodeErr := hex.DecodeString(id); err != nil || decodeErr != nil || len(id) != 64 {
+		return "", err
+	}
+	return id, nil
+}
+
+// removeInMachine removes a container whose storage record is gone: the remote client refuses it, podman inside the
+// machine does not. That podman also accepts an ID it does not hold, so ps must confirm the removal.
+func (r *Runtime) removeInMachine(ctx context.Context, name, id string) error {
+	if _, err := r.output(ctx, "machine", "ssh", r.MachineName, "podman", "rm", "--force", id); err != nil {
+		return err
+	}
+	left, err := r.containerID(ctx, name)
+	if err == nil && left != "" {
+		err = errors.New("the container is still listed after its removal inside the machine")
+	}
+	return err
+}
+
+// notKnown tells whether podman failed because its storage does not hold the container.
+func notKnown(err error) bool {
+	var failed *logging.CommandError
+	return errors.As(err, &failed) && failed.Cause == logging.ExitContainerNotKnown
 }
 
 // List returns the names of the containers of a size class, running or not.

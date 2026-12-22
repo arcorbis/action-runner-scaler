@@ -293,9 +293,7 @@ func newPodmanRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger,
 	if cfg.Podman.Machine == "" {
 		return podmanParts{runtime: runtime, repairer: runtime}, nil
 	}
-	if containers, ok := runtime.(*podman.Runtime); ok {
-		containers.MachineName = cfg.Podman.Machine
-	}
+	nameMachine(runtime, cfg.Podman.Machine)
 	wrapped, err := podman.NewMachine(cfg.Podman.Machine, cfg.Podman.MachineIdleDelay, runtime, runtime)
 	if err != nil {
 		return podmanParts{}, err
@@ -304,6 +302,13 @@ func newPodmanRuntime(cfg config.Config, deps Dependencies, logger *slog.Logger,
 	wrapped.Metrics = registry
 	wrapped.Processes = deps.HostProcesses
 	return podmanParts{runtime: wrapped, repairer: runtime}, nil
+}
+
+// nameMachine tells the podman runtime the machine it runs in.
+func nameMachine(runtime Podman, machine string) {
+	if containers, ok := runtime.(*podman.Runtime); ok {
+		containers.MachineName = machine
+	}
 }
 
 // serve runs one goroutine per class, cancels the others on the first error, waits for all and returns that error.

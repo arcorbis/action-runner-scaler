@@ -248,6 +248,35 @@ func (h *host) leave(t *testing.T, class, suffix string, started bool) string {
 	return name
 }
 
+// loseStorage takes the container out of the storage index. Podman still lists it, as on a host found in that state.
+func loseStorage(t *testing.T, name string) {
+	t.Helper()
+	id := strings.TrimSpace(podmanRun(t, "container", "inspect", "--format", "{{.Id}}", name))
+	root := strings.TrimSpace(podmanRun(t, "info", "--format", "{{.Store.GraphRoot}}"))
+	indexes, err := filepath.Glob(filepath.Join(root, "*-containers", "containers.json"))
+	if err != nil || len(indexes) != 1 {
+		t.Fatalf("storage indexes = %q, %v, want one", indexes, err)
+	}
+	content, err := os.ReadFile(indexes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored []map[string]any
+	if err := json.Unmarshal(content, &stored); err != nil {
+		t.Fatal(err)
+	}
+	kept := slices.DeleteFunc(slices.Clone(stored), func(c map[string]any) bool { return c["id"] == id })
+	if len(kept) != len(stored)-1 {
+		t.Fatalf("the storage index does not hold %s", name)
+	}
+	if content, err = json.Marshal(kept); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(indexes[0], content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func podmanRun(t *testing.T, arguments ...string) string {
 	t.Helper()
 	output, err := exec.Command("podman", arguments...).CombinedOutput()

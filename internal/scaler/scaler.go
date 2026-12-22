@@ -392,7 +392,8 @@ func (zeroes) Read(p []byte) (int, error) {
 // A runner started now is idle until a job starts on it; an adopted one is busy.
 // Each exit is counted with its reason.
 // A runner that exits before it took a job, unless the end of ctx caused the exit, is removed from GitHub.
-// An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit.
+// An exit of a runner that took no job and that neither Stop nor the end of ctx caused is an early exit. What is left
+// of its container is removed.
 // A panic in the exit watcher is written as scaler.panicked and exits the process.
 func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exited, online <-chan struct{}, release func(), launched time.Time) {
 	entry := &tracked{started: time.Now(), busy: busy, uncounted: event == logging.EventRunnerAdopted}
@@ -433,6 +434,10 @@ func (s *Scaler) track(ctx context.Context, event, name string, busy bool, exite
 		s.remove(ctx, name)
 		if !stopping {
 			s.earlyExit(ctx, name, early)
+			// Podman can leave the container of a failed start in place.
+			if err := s.config.Runtime.Stop(ctx, name); err != nil {
+				s.logger.Error("runner stop failed", s.runnerAttributes(logging.EventRunnerStopFailed, name, logging.Error(err))...)
+			}
 		}
 	}()
 }
