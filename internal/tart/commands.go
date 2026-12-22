@@ -3,7 +3,6 @@ package tart
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"net/netip"
 	"os/exec"
@@ -12,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/runner"
 )
 
@@ -31,7 +31,8 @@ type System struct {
 	Environment []string
 }
 
-// Output runs the program. A failure carries the start of its error output.
+// Output runs the program, tart. A failure is a logging.CommandError that names the subcommand and carries the start
+// of its error output.
 func (s System) Output(ctx context.Context, path string, arguments ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 	command := exec.CommandContext(ctx, path, arguments...)
@@ -39,10 +40,12 @@ func (s System) Output(ctx context.Context, path string, arguments ...string) (s
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
-		if detail := strings.TrimSpace(truncate(stderr.String())); detail != "" {
-			return "", fmt.Errorf("%w: %s", err, detail)
+		var classifier logging.ExitOutput
+		_, _ = classifier.Write(stderr.Bytes())
+		return "", &logging.CommandError{
+			Program: "tart", Verb: logging.CommandVerb(arguments, verbs), Cause: classifier.Cause(),
+			Detail: strings.TrimSpace(truncate(stderr.String())), Err: err,
 		}
-		return "", err
 	}
 	return stdout.String(), nil
 }
@@ -69,6 +72,9 @@ func (s System) Start(path string, arguments []string, input string, output io.W
 	}()
 	return exitCode, nil
 }
+
+// verbs are the subcommand words of tart that name a failed command in a log.
+var verbs = []string{"clone", "create", "delete", "get", "ip", "list", "pull", "push", "run", "set", "stop", "suspend"}
 
 func truncate(text string) string {
 	if len(text) > stderrBytes {

@@ -55,10 +55,10 @@ func TestEachFailedRepairStepCountsAPodmanError(t *testing.T) {
 	r.runtime = withEnvironment(t, r, podmantest.Exit+"=125", podmantest.Stderr+"=storage-0f3a9c71")
 	r.runtime.Metrics = registry
 	r.runtime.Repair(context.Background(), "small", repairImage)
-	compare(t, registry, errorsHelp+`cicd_system_errors_total{cicd_system_component="podman",error_type="*fmt.wrapError"} 2
+	compare(t, registry, errorsHelp+`cicd_system_errors_total{cicd_system_component="podman",error_type="*exec.ExitError"} 2
 `, "cicd_system_errors_total")
 	for _, failure := range r.logs.Events("repair.step.failed") {
-		if got := failure.Attributes["error.type"].String(); got != "*fmt.wrapError" {
+		if got := failure.Attributes["error.type"].String(); got != "*exec.ExitError" {
 			t.Errorf("error.type of the log = %q, want the error_type of the metric", got)
 		}
 	}

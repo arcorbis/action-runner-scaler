@@ -2,6 +2,7 @@ package tart_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
+	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
 	"github.com/arcorbis/action-runner-scaler/internal/tart"
 )
 
@@ -110,6 +113,47 @@ func TestAFailedOutputWithoutErrorOutputIsItsExitStatus(t *testing.T) {
 	if _, err := (tart.System{Environment: environment}).Output(ctx, path, "stop"); err == nil || err.Error() != "exit status 3" {
 		t.Fatalf("Output error = %v, want exit status 3", err)
 	}
+}
+
+func TestAFailedOutputNamesTheCommandAndTheCauseOfAllItsErrorOutput(t *testing.T) {
+	stderr := strings.Repeat("x", 600) + " dial tcp canary-host 10.73.17.10:443: network is unreachable"
+	path, environment := program(t, childStderr+"="+stderr, childExit+"=1")
+	ctx, cancel := context.WithTimeout(context.Background(), childLimit)
+	defer cancel()
+	_, err := tart.System{Environment: environment}.Output(ctx, path, "clone", "ghcr.io/canary/macos:15", "canary-vm")
+	var command *logging.CommandError
+	if !errors.As(err, &command) {
+		t.Fatalf("error %v is not a command error", err)
+	}
+	if want := "tart clone"; command.SafeMessage() != want {
+		t.Errorf("SafeMessage = %q, want %q", command.SafeMessage(), want)
+	}
+	if command.Cause != logging.ExitNetwork {
+		t.Errorf("cause = %q, want %q", command.Cause, logging.ExitNetwork)
+	}
+	if want := "tart clone: exit status 1: network"; message(t, err) != want {
+		t.Errorf("exception.message = %q, want %q", message(t, err), want)
+	}
+}
+
+func TestAProgramThatDoesNotStartNamesTheCommandNotThePath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "canary-dir", "tart")
+	_, err := tart.System{}.Output(context.Background(), path, "delete", "canary-vm")
+	var command *logging.CommandError
+	if !errors.As(err, &command) {
+		t.Fatalf("error %v is not a command error", err)
+	}
+	if want := "tart delete: fork/exec: no such file or directory"; message(t, err) != want {
+		t.Errorf("exception.message = %q, want %q", message(t, err), want)
+	}
+}
+
+// message returns the exception.message that a log line of the error holds.
+func message(t *testing.T, err error) string {
+	t.Helper()
+	logs := loggingtest.New()
+	logs.Logger().Error("tart failed", logging.Error(err))
+	return logs.Records()[0].Attributes["exception.message"].String()
 }
 
 func TestStartWritesTheInputClosesItAndReportsTheExitCode(t *testing.T) {

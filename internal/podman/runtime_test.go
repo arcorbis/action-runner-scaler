@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/arcorbis/action-runner-scaler/internal/logging"
 	"github.com/arcorbis/action-runner-scaler/internal/logging/loggingtest"
 	"github.com/arcorbis/action-runner-scaler/internal/podman"
 	"github.com/arcorbis/action-runner-scaler/internal/podman/podmantest"
@@ -651,6 +652,52 @@ func TestOutputFailureCarriesTheErrorOutput(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "machine-boom") {
 		t.Fatalf("error %q lacks the error output", err)
+	}
+}
+
+func TestOutputFailureNamesTheCommandAndTheCauseOfItsErrorOutput(t *testing.T) {
+	stderr := "Cannot connect to Podman on canary-host: dial tcp 10.73.17.10:22: connect: connection refused"
+	r := newRig(t, podmantest.Exit+"=125", podmantest.Stderr+"="+stderr)
+	_, err := r.runtime.Output(context.Background(), "machine", "start", "canary-vm")
+	var command *logging.CommandError
+	if !errors.As(err, &command) {
+		t.Fatalf("error %v is not a command error", err)
+	}
+	r.logs.Logger().Error("podman machine start failed", logging.Error(err))
+	got := r.logs.Records()[0].Attributes
+	if want := "podman machine start: exit status 125: connection_refused"; got["exception.message"].String() != want {
+		t.Errorf("exception.message = %v, want %q", got["exception.message"], want)
+	}
+	for key, value := range got {
+		for _, text := range []string{"canary-vm", "canary-host", "10.73.17.10"} {
+			if strings.Contains(value.String(), text) {
+				t.Errorf("attribute %s holds %q", key, text)
+			}
+		}
+	}
+	if !strings.Contains(err.Error(), stderr) {
+		t.Errorf("error %q lacks the error output", err)
+	}
+}
+
+func TestOutputFailureNamesOnlyTheFixedWordsOfTheCommand(t *testing.T) {
+	r := newRig(t, podmantest.Exit+"=1")
+	for arguments, want := range map[string]string{
+		"ps --all --filter label=canary --format {{.Names}}": "podman ps",
+		"exec -- canary-runner /bin/cat /sys/fs/cgroup/x":    "podman exec",
+		"system check --repair":                              "podman system check",
+		"pull registry.invalid/canary:1":                     "podman pull",
+		"machine ssh canary-vm date":                         "podman machine ssh",
+		"rm --force --ignore -- canary-runner":               "podman rm",
+	} {
+		_, err := r.runtime.Output(context.Background(), strings.Fields(arguments)...)
+		var command *logging.CommandError
+		if !errors.As(err, &command) {
+			t.Fatalf("error %v of %q is not a command error", err, arguments)
+		}
+		if got := command.SafeMessage(); got != want {
+			t.Errorf("SafeMessage of %q = %q, want %q", arguments, got, want)
+		}
 	}
 }
 

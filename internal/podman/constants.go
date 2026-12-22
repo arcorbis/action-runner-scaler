@@ -21,3 +21,9 @@ const (
 	// The container root stays writable so the runner can write its JIT files into /home/runner.
 	runnerCommand = "/home/runner/bin/Runner.Listener"
 )
+
+// verbs are the subcommand words of podman that name a failed command in a log.
+var verbs = []string{
+	"check", "container", "exec", "image", "info", "init", "inspect", "kill", "list", "machine", "ps", "pull", "rm",
+	"run", "ssh", "start", "stop", "system", "wait",
+}

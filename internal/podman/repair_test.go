@@ -51,12 +51,16 @@ func TestARepairFailureIsLoggedAndTheNextStepRuns(t *testing.T) {
 	if got := repairSteps(failures); !slices.Equal(got, []string{"system_check", "pull"}) {
 		t.Fatalf("failed steps = %q, want system_check then pull", got)
 	}
+	want := map[string]string{"system_check": "podman system check", "pull": "podman pull"}
 	for _, failure := range failures {
 		if failure.Level != slog.LevelError {
 			t.Errorf("repair failure logged at %s, want ERROR", failure.Level)
 		}
-		if got := failure.Attributes["exception.stacktrace"].String(); got != "*fmt.wrapError\n*exec.ExitError" {
-			t.Errorf("repair failure trace = %q, want the wrapper and the exit error", got)
+		if got := failure.Attributes["exception.stacktrace"].String(); got != "*logging.CommandError: "+want[failure.Attributes["runner.repair.step"].String()]+"\n*exec.ExitError: exit status 125" {
+			t.Errorf("repair failure trace = %q, want the command and the exit error", got)
+		}
+		if got := failure.Attributes["exception.message"].String(); got != want[failure.Attributes["runner.repair.step"].String()]+": exit status 125" {
+			t.Errorf("repair failure message = %q, want the command and the exit status", got)
 		}
 	}
 	if strings.Contains(r.logs.String(), "storage-0f3a9c71") {

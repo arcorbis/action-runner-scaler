@@ -174,7 +174,8 @@ func (r *Runtime) List(ctx context.Context, class runner.ClassName) ([]string, e
 }
 
 // Output runs podman with the arguments in the base environment, waits for it and returns its standard output.
-// A failure carries the start of the error output. It satisfies the Commands interface of the machine package.
+// A failure is a logging.CommandError that names the subcommand and carries the start of the error output.
+// It satisfies the Commands interface of the machine package.
 func (r *Runtime) Output(ctx context.Context, arguments ...string) (string, error) {
 	return r.output(ctx, arguments...)
 }
@@ -194,10 +195,12 @@ func (r *Runtime) output(ctx context.Context, arguments ...string) (string, erro
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
-		if detail := strings.TrimSpace(truncate(stderr.String())); detail != "" {
-			return "", fmt.Errorf("%w: %s", err, detail)
+		var classifier logging.ExitOutput
+		_, _ = classifier.Write(stderr.Bytes())
+		return "", &logging.CommandError{
+			Program: "podman", Verb: logging.CommandVerb(arguments, verbs), Cause: classifier.Cause(),
+			Detail: strings.TrimSpace(truncate(stderr.String())), Err: err,
 		}
-		return "", err
 	}
 	return stdout.String(), nil
 }
