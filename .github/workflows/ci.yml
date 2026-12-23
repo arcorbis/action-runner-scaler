@@ -135,7 +135,7 @@ jobs:
             --volume "$GITHUB_WORKSPACE/runner-image/test.sh:/test.sh:ro" \
             action-runner:test /bin/sh /test.sh
 
-  gitleaks:
+  secrets:
     name: Scan for secrets
     needs: detect
     runs-on: ubuntu-latest
@@ -153,7 +153,7 @@ jobs:
     name: ci
     # always(): a skipped required check would count as passed.
     if: always()
-    needs: [detect, go, system, workflows, image, gitleaks]
+    needs: [detect, go, system, workflows, image, secrets]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
