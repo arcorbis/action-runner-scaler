@@ -1,14 +1,41 @@
+# The master flow of the repository: one workflow for pull requests, pushes to develop and main, and manual runs.
+# The rulesets require "ci" and "Scan for secrets", so these two names stay. codeql.yml and the release workflows stay
+# apart.
 name: CI
 on:
   pull_request:
   push:
     branches: [develop, main]
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  # A new commit replaces the run of its pull request. Runs on develop and main never replace each other.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
-  ci:
-    name: ci
+  detect:
+    name: Detect changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      units: ${{ steps.detect.outputs.units }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect the changes
+        id: detect
+        uses: arcorbis/actions/detect-changes@detect-changes-v1.0.0
+
+  go:
+    name: Check Go
+    needs: detect
+    if: fromJSON(needs.detect.outputs.units).go[0] != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check out
         uses: actions/checkout@v7.0.1
@@ -24,11 +51,39 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -race -count=1 ./...
+
+  system:
+    name: System test
+    needs: detect
+    if: fromJSON(needs.detect.outputs.units).system[0] != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
       - name: System test
         run: |
           podman --version
           go vet -tags system ./internal/systemtest
           go test -race -tags system -count=1 -v ./internal/systemtest
+
+  workflows:
+    name: Check workflows
+    needs: detect
+    if: fromJSON(needs.detect.outputs.units).workflows[0] != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - name: Install actionlint
         run: |
           curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
@@ -42,3 +97,67 @@ jobs:
         run: |
           "$RUNNER_TEMP/actionlint"
           uvx zizmor==1.33.1 --offline .github
+
+  image:
+    name: Build runner image
+    needs: detect
+    if: fromJSON(needs.detect.outputs.units).image[0] != null
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: podman build --platform ${{ matrix.platform }} --file runner-image/Containerfile --tag action-runner:test runner-image
+      - name: Test the image
+        run: |
+          podman run --rm \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --shm-size 256m \
+            --tmpfs /home/runner/_diag:rw,exec,nosuid,mode=1777,size=64m \
+            --volume "$GITHUB_WORKSPACE/runner-image/test.sh:/test.sh:ro" \
+            action-runner:test /bin/sh /test.sh
+          podman run --rm \
+            --cpus 1 \
+            --memory 2048m \
+            --env EXPECT_CPUS=1 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --shm-size 256m \
+            --tmpfs /home/runner/_diag:rw,exec,nosuid,mode=1777,size=64m \
+            --volume "$GITHUB_WORKSPACE/runner-image/test.sh:/test.sh:ro" \
+            action-runner:test /bin/sh /test.sh
+
+  gitleaks:
+    name: Scan for secrets
+    needs: detect
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan the history
+        uses: arcorbis/actions/public-gitleaks@public-gitleaks-v1.0.0
+
+  ci:
+    name: ci
+    # always(): a skipped required check would count as passed.
+    if: always()
+    needs: [detect, go, system, workflows, image, gitleaks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Sum up the jobs
+        uses: arcorbis/actions/job-results@job-results-v1.0.0
+        with:
+          needs: ${{ toJSON(needs) }}

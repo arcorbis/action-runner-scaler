@@ -1,0 +1,38 @@
+{
+  "go": [
+    {
+      "name": "go",
+      "paths": [
+        "main.go",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "README.md"
+      ]
+    }
+  ],
+  "system": [
+    {
+      "name": "system",
+      "paths": [
+        "main.go",
+        "internal/",
+        "go.mod",
+        "go.sum",
+        "runner-image/"
+      ]
+    }
+  ],
+  "image": [
+    {
+      "name": "runner-image",
+      "dir": "runner-image"
+    }
+  ],
+  "workflows": [
+    {
+      "name": "workflows",
+      "dir": ".github"
+    }
+  ]
+}
