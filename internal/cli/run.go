@@ -131,7 +131,7 @@ func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, log
 	if err != nil {
 		return fmt.Errorf("create the GitHub client: %w", err)
 	}
-	sets, err := github.EnsureScaleSets(ctx, client, cfg.RunnerGroup, cfg.Host, cfg.Architecture, classes)
+	sets, err := github.EnsureScaleSets(ctx, client, cfg.GroupOf, cfg.Host, cfg.Architecture, classes)
 	if err != nil {
 		return err
 	}

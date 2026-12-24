@@ -156,6 +156,25 @@ jobs:
             --cap-add SYS_CHROOT \
             --volume "$GITHUB_WORKSPACE/runner-image/build-test.sh:/build-test.sh:ro" \
             action-runner:test /bin/sh /build-test.sh
+      - name: Start containers inside the image
+        run: |
+          podman run --rm \
+            --user runner \
+            --cpus 3 \
+            --memory 6144m \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --shm-size 1024m \
+            --tmpfs /home/runner/_diag:rw,exec,nosuid,mode=1777,size=64m \
+            --userns nomap \
+            --volume /home/runner/.local/share/containers \
+            --cap-add SETUID \
+            --cap-add SETGID \
+            --cap-add SYS_CHROOT \
+            --security-opt 'unmask=/proc/*' \
+            --device /dev/net/tun \
+            --volume "$GITHUB_WORKSPACE/runner-image/containers-test.sh:/containers-test.sh:ro" \
+            action-runner:test /bin/bash /containers-test.sh
 
   secrets:
     name: Scan for secrets
