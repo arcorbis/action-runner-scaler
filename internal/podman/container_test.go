@@ -57,6 +57,7 @@ func TestBuildLimitsTheContainerToItsClass(t *testing.T) {
 		{"large", "4", "8192m", "2048m"},
 		{"large-hm", "4", "12288m", "2048m"},
 		{"xlarge", "6", "12288m", "2048m"},
+		{"image", "2", "4096m", "512m"},
 	}
 	for _, c := range cases {
 		t.Run(c.class, func(t *testing.T) {
@@ -191,6 +192,9 @@ func TestBuildGivesTheContainerNoWayOutOfItsSandbox(t *testing.T) {
 	}
 	for _, class := range runner.Classes() {
 		arguments := build(t, string(class.Name)).Arguments
+		if class.BuildsImages {
+			arguments = without(arguments, imageArguments)
+		}
 		for _, argument := range arguments {
 			if slices.Contains(forbidden, argument) {
 				t.Errorf("%s: argument %q opens the sandbox", class.Name, argument)
@@ -202,6 +206,42 @@ func TestBuildGivesTheContainerNoWayOutOfItsSandbox(t *testing.T) {
 		if got := valueAfter(arguments, "--network"); got != "" {
 			t.Errorf("%s: --network = %q, want the default", class.Name, got)
 		}
+	}
+}
+
+// imageArguments are the only arguments that the image class has besides those of every class.
+var imageArguments = []string{
+	"--userns", "nomap", "--volume", "/home/runner/.local/share/containers",
+	"--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "SYS_CHROOT",
+}
+
+// without returns the arguments with one run of the unwanted ones removed.
+func without(arguments, unwanted []string) []string {
+	for start := range arguments {
+		end := start + len(unwanted)
+		if end <= len(arguments) && slices.Equal(arguments[start:end], unwanted) {
+			return slices.Concat(arguments[:start], arguments[end:])
+		}
+	}
+	return arguments
+}
+
+func TestBuildLetsOnlyTheImageClassBuildAnImage(t *testing.T) {
+	for _, class := range runner.Classes() {
+		arguments := build(t, string(class.Name)).Arguments
+		if got := len(without(arguments, imageArguments)) != len(arguments); got != class.BuildsImages {
+			t.Errorf("%s: holds the arguments of an image build = %t, want %t", class.Name, got, class.BuildsImages)
+		}
+	}
+}
+
+func TestBuildKeepsTheHardeningOfTheImageClass(t *testing.T) {
+	arguments := build(t, "image").Arguments
+	if got := valueAfter(arguments, "--cap-drop"); got != "ALL" {
+		t.Errorf("--cap-drop = %q, want ALL", got)
+	}
+	if got := valueAfter(arguments, "--security-opt"); got != "no-new-privileges" {
+		t.Errorf("--security-opt = %q, want no-new-privileges", got)
 	}
 }
 

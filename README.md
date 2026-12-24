@@ -197,8 +197,23 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 | `large` | 4 | 8 GiB | 2 GiB |
 | `large-hm` | 4 | 12 GiB | 2 GiB |
 | `xlarge` | 6 | 12 GiB | 2 GiB |
+| `image` | 2 | 4 GiB | 512 MiB |
 
 The size of a class gives its CPUs. A class has 2 GiB of memory per CPU. The suffix `-hm` doubles the memory of its size, up to the memory of the next size: no job measured on the hosts uses more.
+
+### Image builds
+
+A job of the class `image` builds container images with the rootless Podman of the runner image: `podman build`, then `podman push`. No other class can build one.
+
+| The container of the class `image` | Reason |
+|---|---|
+| Has the capabilities `SETUID`, `SETGID` and `SYS_CHROOT` | Podman maps the users of the image and enters its files. |
+| Maps no user of the host (`--userns nomap`) | A job can become the root user of its container. |
+| Keeps the images in an anonymous volume, removed with the container | The layers of an image need a file system of the host. |
+
+`no-new-privileges` and the default seccomp profile stay, and the container reaches no engine socket. Each job starts with an empty storage, so it pulls its base images. A build step runs in a chroot (`BUILDAH_ISOLATION`). `podman run` is not supported in a job: read an image with `podman image inspect`.
+
+The class needs the runner image of the same release or later.
 
 ### Capacity and placement
 

@@ -39,12 +39,25 @@ func BuildInvocation(request runner.Request) (Invocation, error) {
 		"--label", ClassLabel + "=" + string(class.Name),
 		"--env", jitConfigVariable,
 		"--env", pytestWorkersName + "=" + strconv.Itoa(class.CPUs),
-		request.Image, runnerCommand, "run",
 	}
+	if class.BuildsImages {
+		arguments = append(arguments, buildArguments()...)
+	}
+	arguments = append(arguments, request.Image, runnerCommand, "run")
 	return Invocation{
 		Arguments:   arguments,
 		Environment: []string{jitConfigVariable + "=" + request.JITConfig},
 	}, nil
+}
+
+// buildArguments returns what lets a job build an image inside its container. A job can become the root user of the
+// container, so no user of the host is mapped there. The storage is an anonymous volume, removed with the container.
+func buildArguments() []string {
+	arguments := []string{"--userns", hiddenHostUser, "--volume", imageStorage}
+	for _, capability := range buildCapabilities {
+		arguments = append(arguments, "--cap-add", capability)
+	}
+	return arguments
 }
 
 func validate(request runner.Request) error {
