@@ -13,13 +13,18 @@ ENV NODE_VERSION=26.15.1
 ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
     AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
 
-# Chromium system packages of Playwright on Ubuntu 24.04.
+# Podman builds images in the jobs of the image class. The other packages are those of Chromium for Playwright on
+# Ubuntu 24.04.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         xz-utils \
         fonts-liberation \
         fonts-noto-color-emoji \
         fonts-freefont-ttf \
+        podman \
+        uidmap \
+        netavark \
+        passt \
         libasound2t64 \
         libatomic1 \
         libatk-bridge2.0-0t64 \
@@ -103,6 +108,13 @@ RUN gpasswd -d runner sudo \
     && mkdir -p /home/runner/_work /home/runner/_diag \
     && chown runner:docker /home/runner /home/runner/_work /home/runner/_diag \
     && chown runner:docker "${RUNNER_TOOL_CACHE}"
+
+# Every user of the container but root and runner is a user of the images that a job builds. The job has no right to mount
+# /proc, so a build step runs in a chroot. The storage exists here so that its volume belongs to runner.
+RUN printf 'runner:1:1000\nrunner:1002:64534\n' >/etc/subuid \
+    && cp /etc/subuid /etc/subgid \
+    && install -d -o runner -g docker /home/runner/.local /home/runner/.local/share /home/runner/.local/share/containers
+ENV BUILDAH_ISOLATION=chroot
 
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/runner-entrypoint
 COPY --chmod=0755 report-resources.sh /usr/local/bin/report-resources.sh
