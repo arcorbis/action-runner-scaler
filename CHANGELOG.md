@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.0](https://github.com/arcorbis/action-runner-scaler/compare/v3.0.1...v3.1.0) (2026-12-24)
+
+
+### Features
+
+* **runner:** serve an image class that builds container images ([#199](https://github.com/arcorbis/action-runner-scaler/issues/199)) ([9433811](https://github.com/arcorbis/action-runner-scaler/commit/943381136ebfb0fae0ddc7c8d514de1ea814829b))
+
 ## [3.0.1](https://github.com/arcorbis/action-runner-scaler/compare/v3.0.0...v3.0.1) (2026-12-22)
 
 
