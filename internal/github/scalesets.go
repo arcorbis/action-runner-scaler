@@ -33,17 +33,25 @@ type ScaleSet struct {
 	ReplacedLabels []string
 }
 
-// EnsureScaleSets makes one scale set named <host>-<class> exist in the runner group for each class, with the labels
-// of the class, and returns the scale set of each class. It creates an absent scale set and updates one whose labels
+// EnsureScaleSets makes one scale set named <host>-<class> exist for each class, in the runner group that groupOf gives, with
+// the labels of the class, and returns the scale set of each class. It creates an absent scale set and updates one whose labels
 // differ. When GitHub keeps the old labels after the update, it deletes the scale set and creates it again.
-func EnsureScaleSets(ctx context.Context, client ScaleSetClient, group, host string, architecture runner.Architecture, classes []runner.Class) (map[runner.ClassName]ScaleSet, error) {
-	groupID, err := groupID(ctx, client, group)
-	if err != nil {
-		return nil, err
+func EnsureScaleSets(ctx context.Context, client ScaleSetClient, groupOf func(runner.ClassName) string, host string, architecture runner.Architecture, classes []runner.Class) (map[runner.ClassName]ScaleSet, error) {
+	groupIDs := make(map[string]int)
+	for _, class := range classes {
+		group := groupOf(class.Name)
+		if _, known := groupIDs[group]; known {
+			continue
+		}
+		id, err := groupID(ctx, client, group)
+		if err != nil {
+			return nil, err
+		}
+		groupIDs[group] = id
 	}
 	sets := make(map[runner.ClassName]ScaleSet, len(classes))
 	for _, class := range classes {
-		set, err := ensureOne(ctx, client, groupID, host, architecture, class)
+		set, err := ensureOne(ctx, client, groupIDs[groupOf(class.Name)], host, architecture, class)
 		if err != nil {
 			return nil, fmt.Errorf("size class %q: %w", class.Name, err)
 		}

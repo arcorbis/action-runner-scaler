@@ -110,6 +110,13 @@ var macOSBackend = map[string]any{
 func writeMacOSConfig(t *testing.T, keyPath string, classes map[string]int, machine string) string {
 	t.Helper()
 	path := writeConfig(t, keyPath, classes, machine)
+	setField(t, path, "macos", macOSBackend)
+	return path
+}
+
+// setField sets one field of a configuration file.
+func setField(t *testing.T, path, field string, value any) {
+	t.Helper()
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -118,14 +125,13 @@ func writeMacOSConfig(t *testing.T, keyPath string, classes map[string]int, mach
 	if err := json.Unmarshal(content, &tree); err != nil {
 		t.Fatal(err)
 	}
-	tree["macos"] = macOSBackend
+	tree[field] = value
 	if content, err = json.Marshal(tree); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return path
 }
 
 type fakeSession struct {
@@ -606,6 +612,23 @@ func TestCancelStopsEveryClass(t *testing.T) {
 			}
 		}
 		h.podman.ExitAll()
+	})
+}
+
+func TestAClassAsksForItsOwnRunnerGroupBeforeAnyScaleSetExists(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness()
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1, "medium": 1}, "")
+		setField(t, path, "class_groups", map[string]string{"medium": "one-repository"})
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		err := cli.Run(ctx, []string{"run", "--config", path}, h.deps, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), `runner group "one-repository"`) {
+			t.Fatalf("Run = %v, want the refusal of the group of medium", err)
+		}
+		if labels := h.client.labelsOf(); len(labels) != 0 {
+			t.Errorf("scale sets created before the refusal: %v", labels)
+		}
 	})
 }
 

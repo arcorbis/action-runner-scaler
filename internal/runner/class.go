@@ -50,6 +50,8 @@ type Class struct {
 	ShmMiB int
 	// BuildsImages is true for a class whose jobs build container images inside their runner container.
 	BuildsImages bool
+	// StartsContainers is true for a class whose jobs also start containers inside their runner container.
+	StartsContainers bool
 }
 
 // HighMemorySuffix ends the name of a class with more memory than the class of the same size: twice its memory, at most
@@ -69,6 +71,7 @@ var classes = []Class{
 	podmanClass("large"+HighMemorySuffix, 4, 12288, 2048),
 	podmanClass("xlarge", 6, 12288, 2048),
 	imageClass("image", 2, 4096, 512),
+	containerClass("e2e", 3, 6144, 1024),
 }
 
 func podmanClass(name ClassName, cpus, memoryMiB, shmMiB int) Class {
@@ -82,10 +85,18 @@ func imageClass(name ClassName, cpus, memoryMiB, shmMiB int) Class {
 	return class
 }
 
+// containerClass returns a Podman class whose jobs build container images and start containers.
+func containerClass(name ClassName, cpus, memoryMiB, shmMiB int) Class {
+	class := imageClass(name, cpus, memoryMiB, shmMiB)
+	class.StartsContainers = true
+	return class
+}
+
 // macOS is the class of the runners in a macOS VM. The VM image sets its resources.
 var macOS = Class{Name: "macos", Backend: BackendMacOS, Size: "medium"}
 
-// Classes returns the Podman classes from the smallest to the largest, then the class that builds images.
+// Classes returns the Podman classes from the smallest to the largest, then the class that builds images and the class that starts
+// containers.
 func Classes() []Class {
 	return slices.Clone(classes)
 }
