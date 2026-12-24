@@ -43,6 +43,9 @@ func BuildInvocation(request runner.Request) (Invocation, error) {
 	if class.BuildsImages {
 		arguments = append(arguments, buildArguments()...)
 	}
+	if class.StartsContainers {
+		arguments = append(arguments, startArguments()...)
+	}
 	arguments = append(arguments, request.Image, runnerCommand, "run")
 	return Invocation{
 		Arguments:   arguments,
@@ -58,6 +61,13 @@ func buildArguments() []string {
 		arguments = append(arguments, "--cap-add", capability)
 	}
 	return arguments
+}
+
+// startArguments returns what lets a job start containers inside its container, besides buildArguments. The kernel lets
+// a container mount its own /proc only where the outer one is not masked: the files that a mask hides stay closed,
+// because no user of the runner container is a user of the host. The tunnel device gives the containers a network of their own.
+func startArguments() []string {
+	return []string{"--security-opt", visibleProc, "--device", tunnelDevice}
 }
 
 func validate(request runner.Request) error {

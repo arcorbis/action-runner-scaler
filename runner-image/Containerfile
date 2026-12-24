@@ -13,7 +13,8 @@ ENV NODE_VERSION=26.15.1
 ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
     AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
 
-# Podman builds images in the jobs of the image class. The other packages are those of Chromium for Playwright on
+# Podman builds images in the jobs of the image class and also starts containers in those of the e2e class, whose networks
+# need slirp4netns, aardvark-dns and iptables. The other packages are those of Chromium for Playwright on
 # Ubuntu 24.04.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -24,6 +25,9 @@ RUN apt-get update \
         podman \
         uidmap \
         netavark \
+        aardvark-dns \
+        slirp4netns \
+        iptables \
         passt \
         libasound2t64 \
         libatomic1 \
@@ -115,6 +119,7 @@ RUN printf 'runner:1:1000\nrunner:1002:64534\n' >/etc/subuid \
     && cp /etc/subuid /etc/subgid \
     && install -d -o runner -g docker /home/runner/.local /home/runner/.local/share /home/runner/.local/share/containers
 ENV BUILDAH_ISOLATION=chroot
+COPY --chmod=0644 containers.conf /etc/containers/containers.conf
 
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/runner-entrypoint
 COPY --chmod=0755 report-resources.sh /usr/local/bin/report-resources.sh

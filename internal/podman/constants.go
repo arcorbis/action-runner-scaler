@@ -16,6 +16,8 @@ const (
 	droppedCapability    = "ALL"
 	hiddenHostUser       = "nomap"
 	imageStorage         = "/home/runner/.local/share/containers"
+	visibleProc          = "unmask=/proc/*"
+	tunnelDevice         = "/dev/net/tun"
 	tmpfsOptions         = "rw,exec,nosuid,mode=1777"
 	runnerNameCharset    = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
 

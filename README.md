@@ -171,6 +171,7 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `capacity.cpus` | the CPUs that the Podman runners take together, at least 1 |
 | `capacity.memory_gib` | the GiB of memory that the Podman runners take together, at least 1 |
 | `classes` | the list of the Podman classes the host serves, each once; they share `capacity`. A class whose single runner does not fit in `capacity` is refused, and so is `macos`. A map of class to maximum is refused. |
+| `class_groups` | optional; a map of class to runner group, for the classes that do not use `runner_group`. The class `e2e` must have an entry, other than `default` and `runner_group`. A class that `classes` does not list is refused. |
 | `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. The scaler reads it again each time it asks GitHub for a new installation token, so a rotated key needs no restart. A bad file after a good read keeps the last good key and writes one `key.file.read.failed` warning per streak of failures. Required. |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required, and every podman process uses the connection of this machine, whatever the default connection of the user is, unless `podman.environment` sets `CONTAINER_CONNECTION` or `CONTAINER_HOST` |
@@ -198,14 +199,15 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 | `large-hm` | 4 | 12 GiB | 2 GiB |
 | `xlarge` | 6 | 12 GiB | 2 GiB |
 | `image` | 2 | 4 GiB | 512 MiB |
+| `e2e` | 3 | 6 GiB | 1 GiB |
 
 The size of a class gives its CPUs. A class has 2 GiB of memory per CPU. The suffix `-hm` doubles the memory of its size, up to the memory of the next size: no job measured on the hosts uses more.
 
 ### Image builds
 
-A job of the class `image` builds container images with the rootless Podman of the runner image: `podman build`, then `podman push`. No other class can build one.
+A job of the class `image` builds container images with the rootless Podman of the runner image: `podman build`, then `podman push`. Only the class `e2e` can build one too.
 
-| The container of the class `image` | Reason |
+| The container of the class | Reason |
 |---|---|
 | Has the capabilities `SETUID`, `SETGID` and `SYS_CHROOT` | Podman maps the users of the image and enters its files. |
 | Maps no user of the host (`--userns nomap`) | A job can become the root user of its container. |
@@ -214,6 +216,19 @@ A job of the class `image` builds container images with the rootless Podman of t
 `no-new-privileges` and the default seccomp profile stay, and the container reaches no engine socket. Each job starts with an empty storage, so it pulls its base images. A build step runs in a chroot (`BUILDAH_ISOLATION`). `podman run` is not supported in a job: read an image with `podman image inspect`.
 
 The class needs the runner image of the same release or later.
+
+### Containers in a job
+
+A job of the class `e2e` also starts containers with `podman run`: a database, an application, a private network between them and ports published on the runner. The containers, their images and their volumes go away with the runner. The class has what the class `image` has, and two more things.
+
+| The container of the class `e2e` | Reason |
+|---|---|
+| Sees the whole `/proc` (`--security-opt unmask=/proc/*`) | The kernel lets a container mount its own `/proc` only where the outer one hides nothing. |
+| Has the device `/dev/net/tun` | A network between containers needs it. |
+
+The kernel of the host stays closed: no user of the host is mapped in the runner container, so its root user can neither write a kernel setting nor read the kernel memory. The CI of this repository checks it. A `--privileged` container does not start, and a container has no control group, so only the runner limits its memory and its CPUs.
+
+These jobs run whole applications, so the class has a runner group of its own, set in `class_groups`. On GitHub, that group gives the class to the chosen repositories only. The scaler refuses to start when the group is absent, or is `default` or `runner_group`. A class that moves to another group gets a new scale set in the new group: the old one stays on GitHub until it is deleted there.
 
 ### Capacity and placement
 

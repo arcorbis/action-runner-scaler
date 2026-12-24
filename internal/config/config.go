@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -38,6 +39,8 @@ const (
 	minBootTimeout  = 30 * time.Second
 	maxBootTimeout  = 10 * time.Minute
 	maxPort         = 65535
+	// defaultRunnerGroup is the group that every repository of the organization can use.
+	defaultRunnerGroup = "default"
 )
 
 // portPattern is a port number in decimal digits, without a sign.
@@ -50,9 +53,12 @@ var logLevels = map[string]slog.Level{"DEBUG": slog.LevelDebug, "INFO": slog.Lev
 type Config struct {
 	// OrganizationURL is `https://github.com/<org>`.
 	OrganizationURL string
-	RunnerGroup     string
-	Host            string
-	Architecture    runner.Architecture
+	// RunnerGroup is the runner group of every class that ClassGroups does not name.
+	RunnerGroup string
+	// ClassGroups gives a class a runner group of its own.
+	ClassGroups  map[runner.ClassName]string
+	Host         string
+	Architecture runner.Architecture
 	// Image is the runner image, pinned by tag and digest.
 	Image string
 	// Capacity is the CPUs and the memory that the Podman runners take together.
@@ -113,20 +119,21 @@ type Podman struct {
 
 // file is the JSON form of Config. A pointer tells a missing field from an empty one.
 type file struct {
-	OrganizationURL *string         `json:"organization_url"`
-	RunnerGroup     *string         `json:"runner_group"`
-	Host            *string         `json:"host"`
-	Architecture    *string         `json:"architecture"`
-	Image           *string         `json:"image"`
-	Capacity        *fileCapacity   `json:"capacity"`
-	Classes         json.RawMessage `json:"classes"`
-	GitHubApp       *fileGitHubApp  `json:"github_app"`
-	KeyFile         *string         `json:"key_file"`
-	Podman          *filePodman     `json:"podman"`
-	RunnerIdleDelay *string         `json:"runner_idle_delay"`
-	MacOS           *fileMacOS      `json:"macos"`
-	LogLevel        *string         `json:"log_level"`
-	Metrics         *fileMetrics    `json:"metrics"`
+	OrganizationURL *string           `json:"organization_url"`
+	RunnerGroup     *string           `json:"runner_group"`
+	ClassGroups     map[string]string `json:"class_groups"`
+	Host            *string           `json:"host"`
+	Architecture    *string           `json:"architecture"`
+	Image           *string           `json:"image"`
+	Capacity        *fileCapacity     `json:"capacity"`
+	Classes         json.RawMessage   `json:"classes"`
+	GitHubApp       *fileGitHubApp    `json:"github_app"`
+	KeyFile         *string           `json:"key_file"`
+	Podman          *filePodman       `json:"podman"`
+	RunnerIdleDelay *string           `json:"runner_idle_delay"`
+	MacOS           *fileMacOS        `json:"macos"`
+	LogLevel        *string           `json:"log_level"`
+	Metrics         *fileMetrics      `json:"metrics"`
 }
 
 type fileCapacity struct {
@@ -217,6 +224,9 @@ func (f file) validate() (Config, error) {
 	if config.Classes, err = checkClasses(f.Classes, config.Capacity, config.Host); err != nil {
 		return Config{}, err
 	}
+	if config.ClassGroups, err = checkClassGroups(f.ClassGroups, config.Classes, config.RunnerGroup); err != nil {
+		return Config{}, err
+	}
 	if config.GitHubApp, err = f.GitHubApp.validate(); err != nil {
 		return Config{}, err
 	}
@@ -239,6 +249,49 @@ func (f file) validate() (Config, error) {
 		return Config{}, err
 	}
 	return config, nil
+}
+
+// GroupOf returns the runner group of a class.
+func (c Config) GroupOf(class runner.ClassName) string {
+	if group, ok := c.ClassGroups[class]; ok {
+		return group
+	}
+	return c.RunnerGroup
+}
+
+// checkClassGroups returns the runner group of each class that has its own. A class whose jobs start containers must
+// have one other than the shared one: its group is what limits the repositories that can reach it.
+func checkClassGroups(groups map[string]string, classes []runner.ClassName, shared string) (map[runner.ClassName]string, error) {
+	var result map[runner.ClassName]string
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		if !slices.Contains(classes, runner.ClassName(name)) {
+			return nil, fmt.Errorf("class_groups names %q, which classes does not list", name)
+		}
+		if groups[name] == "" {
+			return nil, fmt.Errorf("class_groups.%s is empty", name)
+		}
+		if result == nil {
+			result = make(map[runner.ClassName]string, len(groups))
+		}
+		result[runner.ClassName(name)] = groups[name]
+	}
+	for _, name := range classes {
+		class, err := runner.LookupClass(string(name))
+		if err != nil {
+			return nil, fmt.Errorf("classes: %w", err)
+		}
+		if !class.StartsContainers {
+			continue
+		}
+		group, ok := result[name]
+		if !ok {
+			return nil, fmt.Errorf("class_groups.%s is missing: the jobs of this class start containers, so it needs a runner group of its own", name)
+		}
+		if group == shared || strings.EqualFold(group, defaultRunnerGroup) {
+			return nil, fmt.Errorf("class_groups.%s is %q, which other repositories can use: the class needs a runner group of its own", name, group)
+		}
+	}
+	return result, nil
 }
 
 // checkLogLevel returns INFO for an absent log_level.

@@ -131,6 +131,52 @@ func TestLoadReadsEveryField(t *testing.T) {
 	}
 }
 
+func TestLoadGivesAClassItsOwnRunnerGroup(t *testing.T) {
+	tree := document(t)
+	tree["classes"] = []string{"small", "e2e"}
+	tree["class_groups"] = map[string]string{"e2e": "one-repository"}
+	got, err := loadString(t, encode(t, tree))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	for class, want := range map[runner.ClassName]string{"small": "default", "e2e": "one-repository", "macos": "default"} {
+		if group := got.GroupOf(class); group != want {
+			t.Errorf("GroupOf(%s) = %q, want %q", class, group, want)
+		}
+	}
+}
+
+func TestLoadRefusesAClassGroupThatProtectsNothing(t *testing.T) {
+	cases := []struct {
+		name    string
+		shared  string
+		classes []string
+		groups  any
+		want    string
+	}{
+		{"no group for a class that starts containers", "default", []string{"e2e"}, nil, "class_groups.e2e is missing"},
+		{"the default group", "homelab", []string{"e2e"}, map[string]string{"e2e": "Default"}, "class_groups.e2e"},
+		{"the shared group", "homelab", []string{"e2e"}, map[string]string{"e2e": "homelab"}, "class_groups.e2e"},
+		{"an empty group", "default", []string{"small"}, map[string]string{"small": ""}, "class_groups.small is empty"},
+		{"a class that the host does not serve", "default", []string{"small"}, map[string]string{"large": "other"}, "large"},
+		{"not a map", "default", []string{"small"}, []string{"small"}, "class_groups"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tree := document(t)
+			tree["runner_group"] = c.shared
+			tree["classes"] = c.classes
+			if c.groups != nil {
+				tree["class_groups"] = c.groups
+			}
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("Load error = %v, want one holding %q", err, c.want)
+			}
+		})
+	}
+}
+
 func TestLoadAcceptsTheX64Architecture(t *testing.T) {
 	tree := document(t)
 	tree["architecture"] = "X64"

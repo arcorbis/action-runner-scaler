@@ -24,6 +24,7 @@ func TestLookupReturnsTheLimitsOfEachClass(t *testing.T) {
 		{"large-hm", 4, 12288},
 		{"xlarge", 6, 12288},
 		{"image", 2, 4096},
+		{"e2e", 3, 6144},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -41,7 +42,7 @@ func TestLookupReturnsTheLimitsOfEachClass(t *testing.T) {
 func TestLookupReturnsTheSharedMemoryOfEachClass(t *testing.T) {
 	want := map[string]int{
 		"xsmall": 256, "xsmall-hm": 256, "small": 512, "small-hm": 512, "medium": 1024, "medium-hm": 1024,
-		"large": 2048, "large-hm": 2048, "xlarge": 2048, "image": 512,
+		"large": 2048, "large-hm": 2048, "xlarge": 2048, "image": 512, "e2e": 1024,
 	}
 	for name, shm := range want {
 		class, err := runner.LookupClass(name)
@@ -75,12 +76,12 @@ func TestLookupIsCaseSensitive(t *testing.T) {
 	}
 }
 
-func TestAllListsTheClassesFromTheSmallestToTheLargestThenTheImageClass(t *testing.T) {
+func TestAllListsTheClassesFromTheSmallestToTheLargestThenTheClassesThatRunPodman(t *testing.T) {
 	var names []runner.ClassName
 	for _, class := range runner.Classes() {
 		names = append(names, class.Name)
 	}
-	want := []runner.ClassName{"xsmall", "xsmall-hm", "small", "small-hm", "medium", "medium-hm", "large", "large-hm", "xlarge", "image"}
+	want := []runner.ClassName{"xsmall", "xsmall-hm", "small", "small-hm", "medium", "medium-hm", "large", "large-hm", "xlarge", "image", "e2e"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("Classes() names = %v, want %v", names, want)
 	}
@@ -119,10 +120,13 @@ func TestEachClassHasTwoGiBPerCPUAndTheHighMemoryVariantDoublesItUpToTheNextSize
 	}
 }
 
-func TestOnlyTheImageClassBuildsImages(t *testing.T) {
+func TestOnlyTheImageAndE2EClassesRunPodman(t *testing.T) {
 	for _, class := range append(runner.Classes(), runner.MacOS()) {
-		if want := class.Name == "image"; class.BuildsImages != want {
+		if want := class.Name == "image" || class.Name == "e2e"; class.BuildsImages != want {
 			t.Errorf("%s builds images = %t, want %t", class.Name, class.BuildsImages, want)
+		}
+		if want := class.Name == "e2e"; class.StartsContainers != want {
+			t.Errorf("%s starts containers = %t, want %t", class.Name, class.StartsContainers, want)
 		}
 	}
 }
@@ -164,6 +168,7 @@ func TestLabelsNameSelfHostedTheSystemTheArchitectureAndTheSize(t *testing.T) {
 		{"large", runner.X64, []string{"self-hosted", "Linux", "X64", "large"}},
 		{"macos", runner.ARM64, []string{"self-hosted", "macOS", "ARM64", "medium"}},
 		{"image", runner.X64, []string{"self-hosted", "Linux", "X64", "image"}},
+		{"e2e", runner.X64, []string{"self-hosted", "Linux", "X64", "e2e"}},
 	}
 	for _, c := range cases {
 		class, err := runner.LookupClass(c.class)
