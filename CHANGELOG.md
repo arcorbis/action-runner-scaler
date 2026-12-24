@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.2.0](https://github.com/arcorbis/action-runner-scaler/compare/v3.1.0...v3.2.0) (2026-12-24)
+
+
+### Features
+
+* **runner:** start containers in a class of its own ([#202](https://github.com/arcorbis/action-runner-scaler/issues/202)) ([917f5bd](https://github.com/arcorbis/action-runner-scaler/commit/917f5bd666fb37ed0ba88257da1a74964acc6f07))
+
 ## [3.1.0](https://github.com/arcorbis/action-runner-scaler/compare/v3.0.1...v3.1.0) (2026-12-24)
 
 
