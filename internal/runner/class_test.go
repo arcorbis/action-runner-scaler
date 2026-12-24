@@ -23,6 +23,7 @@ func TestLookupReturnsTheLimitsOfEachClass(t *testing.T) {
 		{"large", 4, 8192},
 		{"large-hm", 4, 12288},
 		{"xlarge", 6, 12288},
+		{"image", 2, 4096},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -40,7 +41,7 @@ func TestLookupReturnsTheLimitsOfEachClass(t *testing.T) {
 func TestLookupReturnsTheSharedMemoryOfEachClass(t *testing.T) {
 	want := map[string]int{
 		"xsmall": 256, "xsmall-hm": 256, "small": 512, "small-hm": 512, "medium": 1024, "medium-hm": 1024,
-		"large": 2048, "large-hm": 2048, "xlarge": 2048,
+		"large": 2048, "large-hm": 2048, "xlarge": 2048, "image": 512,
 	}
 	for name, shm := range want {
 		class, err := runner.LookupClass(name)
@@ -74,12 +75,12 @@ func TestLookupIsCaseSensitive(t *testing.T) {
 	}
 }
 
-func TestAllListsTheClassesFromTheSmallestToTheLargest(t *testing.T) {
+func TestAllListsTheClassesFromTheSmallestToTheLargestThenTheImageClass(t *testing.T) {
 	var names []runner.ClassName
 	for _, class := range runner.Classes() {
 		names = append(names, class.Name)
 	}
-	want := []runner.ClassName{"xsmall", "xsmall-hm", "small", "small-hm", "medium", "medium-hm", "large", "large-hm", "xlarge"}
+	want := []runner.ClassName{"xsmall", "xsmall-hm", "small", "small-hm", "medium", "medium-hm", "large", "large-hm", "xlarge", "image"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("Classes() names = %v, want %v", names, want)
 	}
@@ -114,6 +115,14 @@ func TestEachClassHasTwoGiBPerCPUAndTheHighMemoryVariantDoublesItUpToTheNextSize
 		}
 		if class.MemoryMiB%1024 != 0 {
 			t.Errorf("%s memory = %d MiB, not whole GiB", class.Name, class.MemoryMiB)
+		}
+	}
+}
+
+func TestOnlyTheImageClassBuildsImages(t *testing.T) {
+	for _, class := range append(runner.Classes(), runner.MacOS()) {
+		if want := class.Name == "image"; class.BuildsImages != want {
+			t.Errorf("%s builds images = %t, want %t", class.Name, class.BuildsImages, want)
 		}
 	}
 }
@@ -154,6 +163,7 @@ func TestLabelsNameSelfHostedTheSystemTheArchitectureAndTheSize(t *testing.T) {
 		{"xsmall-hm", runner.ARM64, []string{"self-hosted", "Linux", "ARM64", "xsmall-hm"}},
 		{"large", runner.X64, []string{"self-hosted", "Linux", "X64", "large"}},
 		{"macos", runner.ARM64, []string{"self-hosted", "macOS", "ARM64", "medium"}},
+		{"image", runner.X64, []string{"self-hosted", "Linux", "X64", "image"}},
 	}
 	for _, c := range cases {
 		class, err := runner.LookupClass(c.class)

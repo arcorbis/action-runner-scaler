@@ -138,6 +138,24 @@ jobs:
             --tmpfs /home/runner/_diag:rw,exec,nosuid,mode=1777,size=64m \
             --volume "$GITHUB_WORKSPACE/runner-image/test.sh:/test.sh:ro" \
             action-runner:test /bin/sh /test.sh
+      - name: Build an image inside the image
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          podman run --rm \
+            --user runner \
+            --cpus 2 \
+            --memory 4096m \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --shm-size 512m \
+            --tmpfs /home/runner/_diag:rw,exec,nosuid,mode=1777,size=64m \
+            --userns nomap \
+            --volume /home/runner/.local/share/containers \
+            --cap-add SETUID \
+            --cap-add SETGID \
+            --cap-add SYS_CHROOT \
+            --volume "$GITHUB_WORKSPACE/runner-image/build-test.sh:/build-test.sh:ro" \
+            action-runner:test /bin/sh /build-test.sh
 
   secrets:
     name: Scan for secrets

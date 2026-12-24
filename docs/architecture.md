@@ -10,7 +10,7 @@ flowchart LR
     scaler["action-runner-scaler run"]
     keyfile["App key file"]
     config["Configuration file"]
-    podman["Podman<br/>machine and containers<br/>xsmall to xlarge"]
+    podman["Podman<br/>machine and containers<br/>xsmall to xlarge, image"]
     tart["tart<br/>macOS VMs<br/>macos"]
     collector["Metrics collector"]
   end
