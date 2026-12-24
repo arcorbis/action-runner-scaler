@@ -11,9 +11,10 @@ jobs:
   open:
     if: github.repository == 'arcorbis/action-runner-scaler' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
     steps:
       - name: Open release pull request
-        uses: arcorbis/actions/open-release-pr@open-release-pr-v1.0.0
+        uses: arcorbis/actions/open-release-pr@open-release-pr-v1.1.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

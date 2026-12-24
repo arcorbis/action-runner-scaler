@@ -1,9 +1,17 @@
 {
   "extraKnownMarketplaces": {
-    "arcorbis": { "source": { "source": "github", "repo": "arcorbis/claude-plugins", "ref": "v1.6.0" } }
+    "arcorbis": {
+      "source": {
+        "source": "github",
+        "repo": "arcorbis/claude-plugins",
+        "ref": "v1.7.0"
+      }
+    }
   },
   "enabledPlugins": {
     "arcorbis-workflow@arcorbis": true,
-    "gh-stack@arcorbis": true
+    "gh-stack@arcorbis": true,
+    "gh-pr-artifact@arcorbis": true,
+    "arcorbis-github@arcorbis": true
   }
 }
