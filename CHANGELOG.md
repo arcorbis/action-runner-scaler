@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.2.1](https://github.com/arcorbis/action-runner-scaler/compare/v3.2.0...v3.2.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **scaler:** announce the free room of the host to github ([#206](https://github.com/arcorbis/action-runner-scaler/issues/206)) ([fdc2c57](https://github.com/arcorbis/action-runner-scaler/commit/fdc2c57af47982c8b8b09b5afd7152fc2bc8fba3))
+* **service:** let rootless podman start from the systemd unit ([#205](https://github.com/arcorbis/action-runner-scaler/issues/205)) ([16a5df4](https://github.com/arcorbis/action-runner-scaler/commit/16a5df4cda20d268e175bb43459c12fc8aa61a61))
+
 ## [3.2.0](https://github.com/arcorbis/action-runner-scaler/compare/v3.1.0...v3.2.0) (2026-12-24)
 
 
