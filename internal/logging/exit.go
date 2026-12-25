@@ -16,7 +16,9 @@ const (
 	ExitMachineStopped      ExitCause = "machine_stopped"
 	// ExitContainerNotKnown is a container that Podman lists but whose storage it cannot find.
 	ExitContainerNotKnown ExitCause = "container_not_known"
-	ExitUnknown           ExitCause = "unknown"
+	// ExitUserNamespace is a rootless Podman that cannot create its user namespace.
+	ExitUserNamespace ExitCause = "user_namespace"
+	ExitUnknown       ExitCause = "unknown"
 )
 
 // ExitOutput keeps only the tail of a runner process's combined output.
@@ -53,6 +55,9 @@ func (o *ExitOutput) Cause() ExitCause {
 		return ExitRegistrationExpired
 	case strings.Contains(text, "container not known"):
 		return ExitContainerNotKnown
+	case strings.Contains(text, "newuidmap"), strings.Contains(text, "newgidmap"),
+		strings.Contains(text, "cannot set up namespace"):
+		return ExitUserNamespace
 	case strings.Contains(text, "connection refused"):
 		return ExitConnectionRefused
 	case strings.Contains(text, "network is unreachable"), strings.Contains(text, "connection timed out"),
