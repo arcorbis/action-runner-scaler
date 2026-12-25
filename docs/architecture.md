@@ -43,7 +43,7 @@ flowchart LR
 
 - The configuration file holds identifiers and paths. `key_file` names the file that holds the private key of the GitHub App. The scaler reads the file again each time it asks GitHub for a new installation token. A bad file after a good read keeps the last good key and logs one warning.
 - Each class has its own scale set, named after the host and the class, and its own listener goroutine. An error in one class stops every class.
-- The container classes take their runners from one allocator, which holds the `capacity` of the configuration. The `macos` class has a pool of `macos.max_runners` places of its own.
+- The container classes take their runners from one allocator, which holds the `capacity` of the configuration. Each poll announces to GitHub the room that the allocator has left for the class. The `macos` class has a pool of `macos.max_runners` places of its own.
 - With a `metrics` object in the configuration, `run` serves Prometheus metrics on the address it names. A collector on the same host scrapes them.
 
 ## A job, from waiting to done

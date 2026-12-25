@@ -96,6 +96,41 @@ func TestHoldsIsTheNumberOfRunnersOfTheClassAloneInTheCapacity(t *testing.T) {
 	}
 }
 
+func TestRoomCountsTheRunnersOfTheClassAndThoseThatStillFit(t *testing.T) {
+	a := newAllocator(t, runner.Capacity{CPUs: 8, MemoryGiB: 14}, "small", "medium")
+	room := func(class runner.ClassName) [2]int {
+		running, free := a.Room(class)
+		return [2]int{running, free}
+	}
+	if got := room("small"); got != [2]int{0, 3} {
+		t.Errorf("Room(small) of an empty host = %v, want 0 running and 3 free", got)
+	}
+	first, second := grant(t, a, "medium"), grant(t, a, "medium")
+	if got := room("medium"); got != [2]int{2, 0} {
+		t.Errorf("Room(medium) with two medium = %v, want 2 running and 0 free", got)
+	}
+	if got := room("small"); got != [2]int{0, 0} {
+		t.Errorf("Room(small) with two medium = %v, want no runner and no room", got)
+	}
+	adopted, err := a.Adopt("small")
+	if err != nil {
+		t.Fatalf("Adopt(small): %v", err)
+	}
+	if got := room("small"); got[0] != 1 {
+		t.Errorf("Room(small) after an adoption = %v, want 1 running", got)
+	}
+	first()
+	first()
+	second()
+	adopted()
+	if got := room("medium"); got[0] != 0 {
+		t.Errorf("Room(medium) after both exits = %v, want 0 running", got)
+	}
+	if running, free := a.Room("macos"); running != 0 || free != 0 {
+		t.Errorf("Room of an unserved class = %d, %d, want none", running, free)
+	}
+}
+
 func TestFreeCountsTheRunnersOfTheClassInTheBudgetLeft(t *testing.T) {
 	a := newAllocator(t, mac, "xsmall", "small", "medium")
 	if got := free(t, a, "xsmall"); got != 4 {

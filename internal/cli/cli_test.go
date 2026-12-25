@@ -141,10 +141,13 @@ type fakeSession struct {
 	closeError atomic.Value // context error at Close
 	closedCtx  chan error
 	closeErr   error
+	// announced is the capacity of the last poll.
+	announced atomic.Int64
 }
 
-func (s *fakeSession) GetMessage(context.Context, int, int) (*scaleset.RunnerScaleSetMessage, error) {
-	return nil, errors.New("unused")
+func (s *fakeSession) GetMessage(_ context.Context, _, capacity int) (*scaleset.RunnerScaleSetMessage, error) {
+	s.announced.Store(int64(capacity))
+	return nil, nil
 }
 func (s *fakeSession) DeleteMessage(context.Context, int) error { return nil }
 func (s *fakeSession) AcquireJobs(context.Context, []int64) ([]int64, error) {
@@ -238,8 +241,9 @@ func newFakeClient() *fakeClient {
 }
 
 type fakeListener struct {
-	config listener.Config
-	run    func(ctx context.Context, scaler listener.Scaler) error
+	session github.Session
+	config  listener.Config
+	run     func(ctx context.Context, scaler listener.Scaler) error
 }
 
 func (l *fakeListener) Run(ctx context.Context, scaler listener.Scaler) error {
@@ -317,7 +321,7 @@ func newHarness() *harness {
 					return ctx.Err()
 				}
 			}
-			l := &fakeListener{config: config, run: run}
+			l := &fakeListener{session: session, config: config, run: run}
 			h.listeners[config.ScaleSetID] = l
 			return l, nil
 		},
@@ -353,6 +357,36 @@ func (h *harness) listener(id int) *fakeListener {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.listeners[id]
+}
+
+// A runner of a class takes the room of the others, so their polls announce less.
+func TestEachPollAnnouncesTheRoomLeftByTheOtherClasses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness()
+		h.existing["medium"] = []string{"canary-host-medium-aaaaaaaa"}
+		path := writeConfig(t, writeKey(t, 0o600), map[string]int{"small": 1, "medium": 1}, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		var stderr bytes.Buffer
+		done := make(chan error, 1)
+		go func() { done <- cli.Run(ctx, []string{"run", "--config", path}, h.deps, &stderr) }()
+		synctest.Wait()
+
+		// The capacity holds 2 small runners alone, and 1 beside the adopted medium runner.
+		for id, want := range map[int]int64{11: 1, 12: 1} {
+			maximum := h.listener(id).config.MaxRunners
+			if _, err := h.listener(id).session.GetMessage(ctx, 0, maximum); err != nil {
+				t.Fatalf("GetMessage of scale set %d: %v", id, err)
+			}
+			if got := h.client.sessions[id].announced.Load(); got != want {
+				t.Errorf("scale set %d announced %d runners of %d, want %d", id, got, maximum, want)
+			}
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run = %v, want nil", err)
+		}
+		h.podman.ExitAll()
+	})
 }
 
 func TestTwoClasses(t *testing.T) {
