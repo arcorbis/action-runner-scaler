@@ -90,6 +90,8 @@ type Allocator struct {
 	// order lists the served classes from the smallest to the largest, which breaks ties.
 	order []ClassName
 	used  budget
+	// running counts the runners of each class that hold a part of the budget, from their grant to their exit.
+	running map[ClassName]int
 	// waiting holds a stamp per waiting job of each class, the oldest first.
 	waiting map[ClassName][]time.Time
 	// reserved is the class of the reservation in force at the last decision, or empty.
@@ -114,6 +116,7 @@ func NewAllocator(config AllocatorConfig) (*Allocator, error) {
 	a := &Allocator{
 		capacity:    budget{cpus: config.Capacity.CPUs, memory: config.Capacity.MemoryGiB},
 		classes:     make(map[ClassName]Class, len(config.Classes)),
+		running:     map[ClassName]int{},
 		waiting:     map[ClassName][]time.Time{},
 		subscribers: map[*chan struct{}]struct{}{},
 		now:         config.Now,
@@ -228,10 +231,12 @@ func (a *Allocator) take(class Class) func() {
 	need := units(class)
 	a.used.cpus += need.cpus
 	a.used.memory += need.memory
+	a.running[class.Name]++
 	return sync.OnceFunc(func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.used = a.used.minus(need)
+		a.running[class.Name]--
 		a.notify()
 	})
 }
@@ -245,6 +250,18 @@ func (a *Allocator) Free(name ClassName) (int, error) {
 		return 0, err
 	}
 	return a.capacity.minus(a.used).holds(units(class)), nil
+}
+
+// Room returns the number of runners of the class that hold a part of the budget, and the number that still fit in the
+// budget left. Both are zero for an unserved class.
+func (a *Allocator) Room(name ClassName) (running, free int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	class, ok := a.classes[name]
+	if !ok {
+		return 0, 0
+	}
+	return a.running[name], a.capacity.minus(a.used).holds(units(class))
 }
 
 // Subscribe returns a channel that receives a signal after each release, grant and change of demand, and the
