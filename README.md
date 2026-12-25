@@ -241,6 +241,8 @@ These jobs run whole applications, so the class has a runner group of its own, s
 
 Each scale set has a maximum of the runners of its class that `capacity` holds alone. The classes have no maximum of their own: they take from the same budget.
 
+At each poll, a container class announces to GitHub its running runners plus those that still fit in the budget left. A change of the room ends the poll after one second, and the next poll announces the new number. Two hosts can thus serve the same class: a job goes to the host with room. A full host announces no place, except one for 5 seconds each minute: a job that no other host takes then joins its queue, where its wait counts. Jobs that arrive in the same second can still go to the same host. The `macos` class always announces `macos.max_runners`.
+
 At each request for a runner, the scaler chooses the waiting jobs to start now. It looks at the jobs that wait in every listed class and at the budget left, and picks the set of jobs that fits with the highest total value: an exact two-dimensional knapsack over CPUs and GiB. The value of a job is `(job CPUs / capacity CPUs + job GiB / capacity GiB) × (1 + wait / 2 minutes)`. The value follows the size of a job, so the choice does not favour small jobs, and it grows with the wait. A runner of a class starts only when the chosen set holds a job of that class.
 
 A job that never fits could wait forever behind smaller ones. Once the oldest waiting job has waited more than 5 minutes, the scaler starts no runner of another class until that job starts, and logs `capacity.reserved`. The budget then frees up as runners exit.

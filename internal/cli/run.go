@@ -187,6 +187,7 @@ func placeBackends(backends []backend, cfg config.Config, logger *slog.Logger) e
 		b := &backends[i]
 		if b.class.Backend == runner.BackendPodman {
 			b.places, b.subscribe = allocator, allocator.Subscribe
+			b.room = func() (running, free int) { return allocator.Room(b.class.Name) }
 			continue
 		}
 		pool, err := runner.NewPool(map[runner.ClassName]int{b.class.Name: b.maximum})
@@ -224,6 +225,9 @@ type backend struct {
 	// budget, after which the class tries again to start the runners its jobs wait for.
 	places    scaler.Places
 	subscribe func() (<-chan struct{}, func())
+	// room, nil for the macos class, returns the runners of the class that hold a part of the budget, and those that
+	// still fit.
+	room func() (running, free int)
 	// image is what each runner starts from: a container image, or the local tart VM of the macos class.
 	image   string
 	runtime runner.Runtime
@@ -370,7 +374,13 @@ func serveClass(ctx context.Context, b backend, set github.ScaleSet, cfg config.
 		}
 	}()
 	maximum := b.maximum
-	listening, err := deps.NewListener(session, listener.Config{
+	polls := session
+	if b.room != nil {
+		changed, unsubscribe := b.subscribe()
+		defer unsubscribe()
+		polls = github.AnnounceRoom(session, b.room, changed)
+	}
+	listening, err := deps.NewListener(polls, listener.Config{
 		ScaleSetID: scaleSetID,
 		MaxRunners: maximum,
 		Logger: github.QuietPolls(logger.With(logging.Event(logging.EventListenerMessage),
