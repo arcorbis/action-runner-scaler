@@ -98,7 +98,7 @@ At a restart, the old process closes its message sessions, so it takes no new jo
 
 ### Sleep and wake
 
-The scaler compares the wall clock with the monotonic clock every 30 seconds. A gap above 1 minute is a sleep of the host, and the scaler logs `host.resumed`. It stops each idle runner once GitHub has removed its registration or holds none, and leaves each busy runner running. It reads the clock of the Podman machine: a lag above 30 seconds logs `machine.clock.skewed`, and the machine restarts once no runner is busy (`machine.restarted`). A machine found stopped while runners run logs `machine.lost` and starts again. Fresh runners start after that, and `host.recovered` marks the first one online. No command is needed.
+The scaler compares the wall clock with the monotonic clock every 30 seconds. A gap above 1 minute is a sleep of the host, and the scaler logs `host.resumed`. It stops each idle runner once GitHub has removed its registration or holds none, and leaves each busy runner running. It reads the clock of the Podman machine: a lag above 30 seconds logs `machine.clock.skewed`, and the machine restarts once no runner is busy (`machine.restarted`). A machine found stopped while runners run logs `machine.lost` and starts again. A running machine that does not list its containers within 30 seconds, four times in a row, logs `machine.frozen` and is killed; it then starts again as a lost one. The jobs that ran in it are lost. Fresh runners start after that, and `host.recovered` marks the first one online. No command is needed.
 
 ### State and logs
 
@@ -326,6 +326,7 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `machine.clock.skewed` | WARN | `runner.machine.clock.skew` |
 | `machine.restarted` | INFO | none |
 | `machine.lost` | WARN | `runner.machine.name`, `runner.busy.count` |
+| `machine.frozen` | WARN | `runner.machine.name`, `runner.busy.count`; written when the machine did not answer four times in a row, before it is killed |
 | `machine.leftover.stopped` | WARN | `runner.machine.name`, `process.pid`; written when a `gvproxy` that an earlier start of the machine left behind was stopped before a start |
 | `machine.leftover.stop.failed` | ERROR | `runner.machine.name`, `error.type`, `exception.*`; the start goes on |
 | `machine.started` | INFO | `runner.machine.name` |

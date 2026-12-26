@@ -25,6 +25,8 @@ type Commands struct {
 	StopErr    error
 	PS         string
 	PSErr      error
+	// Silent holds every `ps --quiet` until its context ends, as a frozen machine does.
+	Silent bool
 	// Gate, when not nil, holds every machine start until it is closed.
 	Gate chan struct{}
 
@@ -33,11 +35,11 @@ type Commands struct {
 }
 
 // Output records the call and answers it as the type comment states.
-func (f *Commands) Output(_ context.Context, arguments ...string) (string, error) {
+func (f *Commands) Output(ctx context.Context, arguments ...string) (string, error) {
 	call := strings.Join(arguments, " ")
 	f.mu.Lock()
 	f.calls = append(f.calls, call)
-	state, gate := f.State, f.Gate
+	state, gate, silent := f.State, f.Gate, f.Silent
 	inspectErr, startErr, stopErr, ps, psErr := f.InspectErr, f.StartErr, f.StopErr, f.PS, f.PSErr
 	f.mu.Unlock()
 	switch {
@@ -60,10 +62,20 @@ func (f *Commands) Output(_ context.Context, arguments ...string) (string, error
 		return "", nil
 	case slices.Equal(arguments[:min(2, len(arguments))], []string{"machine", "ssh"}):
 		return f.Clock, nil
+	case call == "ps --quiet" && silent:
+		<-ctx.Done()
+		return "", ctx.Err()
 	case call == "ps --quiet":
 		return ps, psErr
 	}
 	return "", nil
+}
+
+// SetSilent changes whether the machine answers.
+func (f *Commands) SetSilent(silent bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Silent = silent
 }
 
 // CurrentState returns the state of the machine.

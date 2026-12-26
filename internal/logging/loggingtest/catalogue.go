@@ -88,6 +88,7 @@ var Catalogue = map[string]Want{
 	"machine.clock.skewed":         {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.machine.clock.skew": slog.KindFloat64}},
 	"machine.restarted":            {Levels: []slog.Level{slog.LevelInfo}},
 	"machine.lost":                 {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString, "runner.busy.count": slog.KindInt64}},
+	"machine.frozen":               {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString, "runner.busy.count": slog.KindInt64}},
 	"machine.leftover.stopped":     {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString, "process.pid": slog.KindInt64}},
 	"machine.leftover.stop.failed": {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
 	"machine.started":              {Levels: []slog.Level{slog.LevelInfo}, Attributes: map[string]slog.Kind{"runner.machine.name": slog.KindString}},

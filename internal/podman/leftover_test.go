@@ -27,6 +27,7 @@ type hostProcesses struct {
 	listErr    error
 	killErr    error
 	terminated []int
+	killed     []int
 	endsAt     time.Time
 }
 
@@ -40,6 +41,11 @@ func (h *hostProcesses) List(context.Context) ([]podman.Process, error) {
 func (h *hostProcesses) Terminate(pid int) error {
 	h.terminated = append(h.terminated, pid)
 	h.endsAt = time.Now().Add(300 * time.Millisecond)
+	return h.killErr
+}
+
+func (h *hostProcesses) Kill(pid int) error {
+	h.killed = append(h.killed, pid)
 	return h.killErr
 }
 

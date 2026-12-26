@@ -42,7 +42,9 @@ type Machine struct {
 	mu sync.Mutex
 	// containers is the number of containers counted from Run and Wait that have not ended.
 	containers int
-	timer      *time.Timer
+	// silentProbes is the number of probes in a row that the machine did not answer.
+	silentProbes int
+	timer        *time.Timer
 	// generation changes whenever the idle timer is armed or cancelled, so that a timer already fired never stops a machine in use.
 	generation uint64
 }
@@ -212,7 +214,10 @@ func (m *Machine) expire(generation uint64) {
 	}
 	m.timer = nil
 	// The machine is shared: a container of another service keeps it running.
-	foreign, err := m.commands.Output(context.Background(), "ps", "--quiet")
+	// Without a limit, a frozen machine would hold mu for ever.
+	limited, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	foreign, err := m.commands.Output(limited, "ps", "--quiet")
 	if err != nil {
 		m.logger().Error("list podman containers failed, machine kept", m.attributes(logging.EventMachineListFailed, logging.Error(err))...)
 		recorderOr(m.Metrics).PodmanError(err)
