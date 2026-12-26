@@ -96,11 +96,29 @@ func TestResourceLogUsesTheScalerEnvelopeAndOmitsUnknownValues(t *testing.T) {
 	}
 	if record.Attributes["runner.id"] != "deadbeef" || record.Attributes["runner.container.memory.peak"] != float64(100) ||
 		record.Attributes["runner.container.memory.oom_kills"] != float64(1) || record.Attributes["container.cpu.usage"] != nil ||
-		record.Attributes["runner.container.memory.working_set.peak"] != nil {
+		record.Attributes["runner.container.memory.working_set.peak"] != nil || record.Attributes["vcs.repository.name"] != nil {
 		t.Errorf("unexpected resource attributes: %+v", record.Attributes)
 	}
 	if strings.Contains(output.String(), "private-host") || strings.Contains(output.String(), request.JITConfig) {
 		t.Error("resource event disclosed a host or JIT configuration")
+	}
+}
+
+func TestResourceLogNamesTheJobAndTheProcessorsOfTheRunner(t *testing.T) {
+	var output bytes.Buffer
+	runtime := Runtime{Logger: slog.New(logging.NewHandler(&output, logging.Resource{}, slog.LevelInfo))}
+	runtime.reportResources(runner.Request{
+		Name: "private-host-small-deadbeef", Class: runner.Class{Name: "small", CPUs: 2},
+		Job: func() []slog.Attr { return []slog.Attr{slog.String("cicd.pipeline.task.name", "Tests")} },
+	}, runner.ContainerResources{Samples: 1})
+	var record struct {
+		Attributes map[string]any `json:"attributes"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.Attributes["cicd.pipeline.task.name"] != "Tests" || record.Attributes["runner.container.cpu.limit"] != float64(2) {
+		t.Errorf("attributes = %+v, want the job and 2 processors", record.Attributes)
 	}
 }
 

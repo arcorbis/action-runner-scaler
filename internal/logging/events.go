@@ -40,6 +40,7 @@ const (
 	EventMachineClockSkewed     = "machine.clock.skewed"
 	EventMachineRestarted       = "machine.restarted"
 	EventMachineLost            = "machine.lost"
+	EventMachineFrozen          = "machine.frozen"
 	EventMachineLeftoverStopped = "machine.leftover.stopped"
 	EventMachineLeftoverFailed  = "machine.leftover.stop.failed"
 	EventMachineStarted         = "machine.started"

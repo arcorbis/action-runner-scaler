@@ -18,6 +18,8 @@ type Request struct {
 	JITConfig string
 	// Online is called once when the runner establishes a session with GitHub. Nil ignores readiness.
 	Online func()
+	// Job returns the log attributes of the job that the runner took, or none while it took none. Nil knows no job.
+	Job func() []slog.Attr
 }
 
 // Format prints the request without its JIT configuration, whatever the verb.
