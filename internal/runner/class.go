@@ -54,24 +54,32 @@ type Class struct {
 	StartsContainers bool
 }
 
-// HighMemorySuffix ends the name of a class with more memory than the class of the same size: twice its memory, at most
-// the memory of the next size.
-const HighMemorySuffix = "-hm"
+// The suffix of a class tells its memory against the class of the same size. The CPUs and the shared memory are the same.
+const (
+	// LowMemorySuffix gives the memory of the previous size.
+	LowMemorySuffix = "-lm"
+	// HighMemorySuffix gives twice the memory, at most the memory of the next size.
+	HighMemorySuffix = "-hm"
+	// ExtraHighMemorySuffix gives the memory of the size after the next.
+	ExtraHighMemorySuffix = "-xhm"
+)
 
-// classes gives each size its number of CPUs and 2 GiB of memory per CPU. The variant with HighMemorySuffix doubles the memory,
-// up to the memory of the next size, which no observed job exceeds.
+// classes gives each size its number of CPUs and 2 GiB of memory per CPU, and a suffix changes the memory. The classes
+// image and e2e follow what their jobs use: 0.7 GiB and 1.5 GiB at most, over 2,963 jobs in December 2026.
 var classes = []Class{
 	podmanClass("xsmall", 1, 2048, 256),
 	podmanClass("xsmall"+HighMemorySuffix, 1, 4096, 256),
+	podmanClass("xsmall"+ExtraHighMemorySuffix, 1, 6144, 256),
 	podmanClass("small", 2, 4096, 512),
 	podmanClass("small"+HighMemorySuffix, 2, 6144, 512),
 	podmanClass("medium", 3, 6144, 1024),
 	podmanClass("medium"+HighMemorySuffix, 3, 8192, 1024),
+	podmanClass("large"+LowMemorySuffix, 4, 6144, 2048),
 	podmanClass("large", 4, 8192, 2048),
 	podmanClass("large"+HighMemorySuffix, 4, 12288, 2048),
 	podmanClass("xlarge", 6, 12288, 2048),
-	imageClass("image", 2, 4096, 512),
-	containerClass("e2e", 3, 6144, 1024),
+	imageClass("image", 2, 2048, 512),
+	containerClass("e2e", 3, 3072, 1024),
 }
 
 func podmanClass(name ClassName, cpus, memoryMiB, shmMiB int) Class {
