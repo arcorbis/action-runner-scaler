@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.3.0](https://github.com/arcorbis/action-runner-scaler/compare/v3.2.1...v3.3.0) (2026-12-26)
+
+
+### Features
+
+* **scaler:** name the job beside the resources of its runner ([#213](https://github.com/arcorbis/action-runner-scaler/issues/213)) ([83bfe88](https://github.com/arcorbis/action-runner-scaler/commit/83bfe88eca234b908a7f6e7289351240238e48f0))
+
+
+### Bug Fixes
+
+* **podman:** restart a machine that no longer answers ([#211](https://github.com/arcorbis/action-runner-scaler/issues/211)) ([b74dba1](https://github.com/arcorbis/action-runner-scaler/commit/b74dba176d05cd511b2d7eb8d80aacc590906417))
+
 ## [3.2.1](https://github.com/arcorbis/action-runner-scaler/compare/v3.2.0...v3.2.1) (2026-12-25)
 
 
