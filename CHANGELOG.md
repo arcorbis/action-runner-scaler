@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.4.0](https://github.com/arcorbis/action-runner-scaler/compare/v3.3.0...v3.4.0) (2026-12-26)
+
+
+### Features
+
+* **runner:** add large-lm and xsmall-xhm, and fit image and e2e ([#216](https://github.com/arcorbis/action-runner-scaler/issues/216)) ([9786416](https://github.com/arcorbis/action-runner-scaler/commit/97864163b4146ac1c73700f352a21254dd46fb0f))
+
 ## [3.3.0](https://github.com/arcorbis/action-runner-scaler/compare/v3.2.1...v3.3.0) (2026-12-26)
 
 
