@@ -234,12 +234,13 @@ func (r *Runtime) Output(ctx context.Context, arguments ...string) (string, erro
 func (r *Runtime) output(ctx context.Context, arguments ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
 	command := exec.CommandContext(ctx, r.path, arguments...)
+	// A child of podman can keep the output open after the end of the context.
+	command.WaitDelay = 5 * time.Second
 	if runtime.GOOS == "darwin" && len(arguments) >= 2 && arguments[0] == "machine" && arguments[1] == "start" {
 		// The VM and its network helper must outlive the scaler's launchd process group.
 		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		// Podman handles SIGTERM by cleaning up the networking it started.
 		command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
-		command.WaitDelay = 5 * time.Second
 	}
 	command.Env = r.childEnvironment(nil)
 	command.Stdout = &stdout

@@ -30,6 +30,7 @@ type Process struct {
 type Processes interface {
 	List(ctx context.Context) ([]Process, error)
 	Terminate(pid int) error
+	Kill(pid int) error
 }
 
 // HostProcesses reaches the processes of this host.
@@ -47,6 +48,11 @@ func (HostProcesses) List(ctx context.Context) ([]Process, error) {
 // Terminate asks the process to end.
 func (HostProcesses) Terminate(pid int) error {
 	return syscall.Kill(pid, syscall.SIGTERM)
+}
+
+// Kill ends the process without asking it.
+func (HostProcesses) Kill(pid int) error {
+	return syscall.Kill(pid, syscall.SIGKILL)
 }
 
 func parseProcesses(output string) []Process {
