@@ -16,15 +16,17 @@ func TestLookupReturnsTheLimitsOfEachClass(t *testing.T) {
 	}{
 		{"xsmall", 1, 2048},
 		{"xsmall-hm", 1, 4096},
+		{"xsmall-xhm", 1, 6144},
 		{"small", 2, 4096},
 		{"small-hm", 2, 6144},
 		{"medium", 3, 6144},
 		{"medium-hm", 3, 8192},
+		{"large-lm", 4, 6144},
 		{"large", 4, 8192},
 		{"large-hm", 4, 12288},
 		{"xlarge", 6, 12288},
-		{"image", 2, 4096},
-		{"e2e", 3, 6144},
+		{"image", 2, 2048},
+		{"e2e", 3, 3072},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -41,8 +43,8 @@ func TestLookupReturnsTheLimitsOfEachClass(t *testing.T) {
 
 func TestLookupReturnsTheSharedMemoryOfEachClass(t *testing.T) {
 	want := map[string]int{
-		"xsmall": 256, "xsmall-hm": 256, "small": 512, "small-hm": 512, "medium": 1024, "medium-hm": 1024,
-		"large": 2048, "large-hm": 2048, "xlarge": 2048, "image": 512, "e2e": 1024,
+		"xsmall": 256, "xsmall-hm": 256, "xsmall-xhm": 256, "small": 512, "small-hm": 512, "medium": 1024, "medium-hm": 1024,
+		"large-lm": 2048, "large": 2048, "large-hm": 2048, "xlarge": 2048, "image": 512, "e2e": 1024,
 	}
 	for name, shm := range want {
 		class, err := runner.LookupClass(name)
@@ -81,41 +83,52 @@ func TestAllListsTheClassesFromTheSmallestToTheLargestThenTheClassesThatRunPodma
 	for _, class := range runner.Classes() {
 		names = append(names, class.Name)
 	}
-	want := []runner.ClassName{"xsmall", "xsmall-hm", "small", "small-hm", "medium", "medium-hm", "large", "large-hm", "xlarge", "image", "e2e"}
+	want := []runner.ClassName{"xsmall", "xsmall-hm", "xsmall-xhm", "small", "small-hm", "medium", "medium-hm", "large-lm", "large", "large-hm", "xlarge", "image", "e2e"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("Classes() names = %v, want %v", names, want)
 	}
 }
 
-func TestEachClassHasTwoGiBPerCPUAndTheHighMemoryVariantDoublesItUpToTheNextSize(t *testing.T) {
+func TestASizeHasTwoGiBPerCPUAndASuffixMovesItsMemoryAlongTheSizes(t *testing.T) {
+	measured := map[runner.ClassName]int{"image": 2048, "e2e": 3072}
+	steps := map[string]int{runner.LowMemorySuffix: -1, runner.HighMemorySuffix: 1, runner.ExtraHighMemorySuffix: 2}
 	var sizes []runner.Class
 	for _, class := range runner.Classes() {
-		if !strings.HasSuffix(string(class.Name), runner.HighMemorySuffix) {
+		if _, ok := measured[class.Name]; !ok && !strings.Contains(string(class.Name), "-") {
 			sizes = append(sizes, class)
 		}
 	}
 	for _, class := range runner.Classes() {
-		base, highMemory := strings.CutSuffix(string(class.Name), runner.HighMemorySuffix)
-		want := 2048 * class.CPUs
-		if highMemory {
+		if class.MemoryMiB%1024 != 0 {
+			t.Errorf("%s memory = %d MiB, not whole GiB", class.Name, class.MemoryMiB)
+		}
+		want, isMeasured := measured[class.Name]
+		if !isMeasured {
+			base, suffix, _ := strings.Cut(string(class.Name), "-")
 			i := slices.IndexFunc(sizes, func(size runner.Class) bool { return string(size.Name) == base })
 			if i < 0 {
-				t.Fatalf("%s has no base class", class.Name)
+				t.Fatalf("%s has no size", class.Name)
 			}
-			found := sizes[i]
-			if found.CPUs != class.CPUs || found.ShmMiB != class.ShmMiB {
-				t.Errorf("%s = %+v, want the CPUs and shared memory of %+v", class.Name, class, found)
+			step := 0
+			if suffix != "" {
+				var ok bool
+				if step, ok = steps["-"+suffix]; !ok {
+					t.Fatalf("%s has an unknown suffix", class.Name)
+				}
 			}
-			if i+1 == len(sizes) {
-				t.Fatalf("%s has no next size to cap its memory", class.Name)
+			if i+step < 0 || i+step >= len(sizes) {
+				t.Fatalf("%s has no size to take its memory from", class.Name)
 			}
-			want = min(2*found.MemoryMiB, sizes[i+1].MemoryMiB)
+			if class.CPUs != sizes[i].CPUs || class.ShmMiB != sizes[i].ShmMiB {
+				t.Errorf("%s = %+v, want the CPUs and shared memory of %+v", class.Name, class, sizes[i])
+			}
+			want = min(2048*sizes[i+step].CPUs, max(1, step+1)*2048*class.CPUs)
+			if step < 0 || suffix == strings.TrimPrefix(runner.ExtraHighMemorySuffix, "-") {
+				want = 2048 * sizes[i+step].CPUs
+			}
 		}
 		if class.MemoryMiB != want {
 			t.Errorf("%s memory = %d MiB, want %d", class.Name, class.MemoryMiB, want)
-		}
-		if class.MemoryMiB%1024 != 0 {
-			t.Errorf("%s memory = %d MiB, not whole GiB", class.Name, class.MemoryMiB)
 		}
 	}
 }
