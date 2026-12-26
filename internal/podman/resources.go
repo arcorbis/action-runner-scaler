@@ -150,6 +150,10 @@ func (r *Runtime) reportResources(request runner.Request, usage runner.Container
 		slog.Uint64("runner.container.memory.peak", usage.MemoryPeakBytes),
 		slog.Uint64("runner.container.memory.limit", usage.MemoryLimitBytes),
 		slog.Uint64("runner.container.memory.oom_kills", usage.OOMKills),
+		slog.Int("runner.container.cpu.limit", request.Class.CPUs),
+	}
+	if request.Job != nil {
+		attributes = append(attributes, request.Job()...)
 	}
 	if usage.WorkingSetKnown {
 		attributes = append(attributes, slog.Uint64("runner.container.memory.working_set.peak", usage.WorkingSetPeakBytes))

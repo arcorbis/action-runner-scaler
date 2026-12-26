@@ -108,6 +108,8 @@ type Scaler struct {
 	breaker   breaker
 	// desired is the last TotalAssignedJobs seen. scaleMu guards it.
 	desired int
+	// assigned is when each job that no runner took yet was assigned, by the ID of the job. scaleMu guards it.
+	assigned map[string]time.Time
 	// ended counts the jobs of desired whose runner exited since, so a wake between two messages does not start a
 	// runner for them. countedMu guards it.
 	ended int
@@ -118,6 +120,8 @@ type tracked struct {
 	started time.Time
 	// busy is true once GitHub reported a job started on the runner. An adopted runner is busy: its state is unknown.
 	busy bool
+	// job is the job that GitHub reported started on the runner, or nil.
+	job *Job
 	// stopping is true once Stop succeeded; the runner keeps its place until its exit.
 	stopping bool
 	// completed is true once GitHub reported the job of the runner completed.
@@ -159,7 +163,7 @@ func New(config Config) (*Scaler, error) {
 	if config.Metrics != nil {
 		counter = config.Metrics
 	}
-	return &Scaler{config: config, logger: logger, metrics: counter, counted: map[string]*tracked{}}, nil
+	return &Scaler{config: config, logger: logger, metrics: counter, counted: map[string]*tracked{}, assigned: map[string]time.Time{}}, nil
 }
 
 // Running returns the number of runner containers started and not yet exited.
@@ -372,6 +376,7 @@ func (s *Scaler) launch(ctx context.Context, name string, online func()) (<-chan
 		Image:     s.config.Image,
 		JITConfig: config,
 		Online:    online,
+		Job:       func() []slog.Attr { return s.takenJob(name) },
 	})
 	if err != nil {
 		return nil, fmt.Errorf("run the container: %w", err)

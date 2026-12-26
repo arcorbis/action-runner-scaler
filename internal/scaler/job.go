@@ -25,7 +25,8 @@ type Job struct {
 	Runner string
 	// Result is the result of a completed job, a value of cicd.pipeline.task.run.result, or empty before the job completed.
 	Result string
-	// Waited is how long a started job waited from its queueing to its runner. Zero when unknown.
+	// Waited is how long a started job waited from its queueing to its runner. Zero when GitHub does not say it: the
+	// scaler then counts from the assignment.
 	Waited time.Duration
 	// Ran is how long a completed job ran on its runner. Zero when unknown.
 	Ran time.Duration
@@ -43,9 +44,15 @@ const (
 func (s *Scaler) reportJobs(message Message) {
 	class := s.config.Class.Name
 	for _, job := range message.JobsAssigned {
+		s.assigned[job.ID] = s.now()
 		s.logger.Info("job assigned", s.jobAttributes(logging.EventJobAssigned, job)...)
 	}
 	for _, job := range message.JobsStarted {
+		s.keepJob(job)
+		if at, ok := s.assigned[job.ID]; ok && job.Waited == 0 {
+			job.Waited = s.now().Sub(at)
+		}
+		delete(s.assigned, job.ID)
 		attributes := s.jobAttributes(logging.EventJobStarted, job, slog.String(logging.AttributeRunnerID, runner.ID(job.Runner)))
 		if job.Waited > 0 {
 			attributes = append(attributes, logging.Seconds(logging.AttributeJobQueueDuration, job.Waited))
@@ -54,6 +61,8 @@ func (s *Scaler) reportJobs(message Message) {
 		s.metrics.JobStarted(class, job.Repository, job.Waited)
 	}
 	for _, job := range message.JobsCompleted {
+		// A job can be cancelled before a runner takes it.
+		delete(s.assigned, job.ID)
 		attributes := s.jobAttributes(logging.EventJobCompleted, job, slog.String(logging.AttributeJobResult, job.Result))
 		if job.Runner != "" {
 			attributes = append(attributes, slog.String(logging.AttributeRunnerID, runner.ID(job.Runner)))
@@ -72,13 +81,40 @@ func (s *Scaler) reportJobs(message Message) {
 
 // jobAttributes returns the event, the class and the job's repository, workflow, run, name and ID, followed by more.
 func (s *Scaler) jobAttributes(event string, job Job, more ...any) []any {
-	return append([]any{
-		logging.Event(event),
-		slog.String(logging.AttributeClass, string(s.config.Class.Name)),
-		slog.String(logging.AttributeRepository, job.Repository),
-		slog.String(logging.AttributeWorkflow, job.Workflow),
-		slog.Int64(logging.AttributeWorkflowRunID, job.RunID),
-		slog.String(logging.AttributeJobName, job.Name),
-		slog.String(logging.AttributeJobID, job.ID),
-	}, more...)
+	attributes := []any{logging.Event(event), slog.String(logging.AttributeClass, string(s.config.Class.Name))}
+	for _, attribute := range job.attributes() {
+		attributes = append(attributes, attribute)
+	}
+	return append(attributes, more...)
+}
+
+// attributes returns the repository, the workflow, the run, the name and the ID of the job.
+func (j Job) attributes() []slog.Attr {
+	return []slog.Attr{
+		slog.String(logging.AttributeRepository, j.Repository),
+		slog.String(logging.AttributeWorkflow, j.Workflow),
+		slog.Int64(logging.AttributeWorkflowRunID, j.RunID),
+		slog.String(logging.AttributeJobName, j.Name),
+		slog.String(logging.AttributeJobID, j.ID),
+	}
+}
+
+// keepJob remembers the job of a runner until its exit. A runner that already exited is not remembered.
+func (s *Scaler) keepJob(job Job) {
+	s.countedMu.Lock()
+	defer s.countedMu.Unlock()
+	if entry, ok := s.counted[job.Runner]; ok {
+		entry.job = &job
+	}
+}
+
+// takenJob returns the attributes of the job that the runner took, or none.
+func (s *Scaler) takenJob(name string) []slog.Attr {
+	s.countedMu.Lock()
+	defer s.countedMu.Unlock()
+	entry, ok := s.counted[name]
+	if !ok || entry.job == nil {
+		return nil
+	}
+	return entry.job.attributes()
 }

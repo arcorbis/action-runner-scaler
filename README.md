@@ -297,7 +297,7 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `scaleset.serving` | INFO | `runner.class`, `runner.scale_set.id`, `runner.scale_set.labels` (comma-separated, as GitHub holds them), `runner.scale_set.max_runners` |
 | `scaleset.replaced` | WARN | `runner.class`, `runner.scale_set.id`, `runner.scale_set.labels`, `runner.scale_set.replaced_labels`; written when an update left the old labels of a scale set ([actions/scaleset#140](https://github.com/actions/scaleset/issues/140)) and the scale set was deleted and created again |
 | `job.assigned` | INFO | `runner.class`, `vcs.repository.name`, `cicd.pipeline.name` (the workflow file), `cicd.pipeline.run.id`, `cicd.pipeline.task.name` (the job), `cicd.pipeline.task.run.id` (the job ID of the message) |
-| `job.started` | INFO | the attributes of `job.assigned`, `runner.id`, `job.queue.duration` (from the queueing to the runner) |
+| `job.started` | INFO | the attributes of `job.assigned`, `runner.id`, `job.queue.duration` (from the queueing to the runner, or from the assignment when GitHub does not say when the job was queued) |
 | `job.completed` | INFO; WARN when the result is not `success` | the attributes of `job.assigned`, `cicd.pipeline.task.run.result` (`success`, `failure`, `cancellation`), `runner.id` and `job.duration` once a runner took the job |
 | `session.close.failed` | ERROR | `runner.class`, `error.type`, `exception.*` |
 | `listener.message` | as the library writes it | `runner.class`, `runner.scale_set.id`, and the library's attributes, under `listener.` |
@@ -308,7 +308,7 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `runner.dead.removed` | WARN | `runner.id`, `runner.class`; written when a container of the class that does not run was removed instead of adopted |
 | `runner.dead.list.failed` | WARN | `runner.class`, `error.type`, `exception.*`; the adoption goes on |
 | `runner.container.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code`, `runner.exit.cause` on WARN |
-| `runner.container.resources` | INFO | `runner.id`, `runner.class`, sample count and duration, memory minimum, peak, mean and limit in bytes, working set peak and mean in bytes (`runner.container.memory.working_set.peak`, `runner.container.memory.working_set.mean`), observed OOM kills, CPU time and throttled time in seconds, and minimum, maximum and mean CPU usage in cores |
+| `runner.container.resources` | INFO | `runner.id`, `runner.class`, sample count and duration, memory minimum, peak, mean and limit in bytes, working set peak and mean in bytes (`runner.container.memory.working_set.peak`, `runner.container.memory.working_set.mean`), observed OOM kills, CPU time and throttled time in seconds, and minimum, maximum and mean CPU usage in cores, the processors of the class (`runner.container.cpu.limit`), and the attributes of `job.assigned` for the job that the runner took, when it took one |
 | `runner.vm.exited` | INFO; WARN when the code is not 0 | `runner.id`, `process.exit.code` of the SSH session, `runner.exit.cause` on WARN |
 | `runner.vm.orphan.removed` | WARN | `runner.id`; written when an adopted VM that tart lists as stopped was deleted |
 | `runner.vm.remove.failed` | ERROR | `runner.id`, `error.type`, `exception.*` |
