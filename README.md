@@ -191,17 +191,19 @@ Each runner container has these limits. The work directory and `/tmp` live on th
 |---|---|---|---|
 | `xsmall` | 1 | 2 GiB | 256 MiB |
 | `xsmall-hm` | 1 | 4 GiB | 256 MiB |
+| `xsmall-xhm` | 1 | 6 GiB | 256 MiB |
 | `small` | 2 | 4 GiB | 512 MiB |
 | `small-hm` | 2 | 6 GiB | 512 MiB |
 | `medium` | 3 | 6 GiB | 1 GiB |
 | `medium-hm` | 3 | 8 GiB | 1 GiB |
+| `large-lm` | 4 | 6 GiB | 2 GiB |
 | `large` | 4 | 8 GiB | 2 GiB |
 | `large-hm` | 4 | 12 GiB | 2 GiB |
 | `xlarge` | 6 | 12 GiB | 2 GiB |
-| `image` | 2 | 4 GiB | 512 MiB |
-| `e2e` | 3 | 6 GiB | 1 GiB |
+| `image` | 2 | 2 GiB | 512 MiB |
+| `e2e` | 3 | 3 GiB | 1 GiB |
 
-The size of a class gives its CPUs. A class has 2 GiB of memory per CPU. The suffix `-hm` doubles the memory of its size, up to the memory of the next size: no job measured on the hosts uses more.
+The size of a class gives its CPUs. A class has 2 GiB of memory per CPU. A suffix changes the memory only: `-lm` gives the memory of the previous size, `-hm` twice the memory, up to the memory of the next size, and `-xhm` the memory of the size after the next. `image` and `e2e` have the memory that their jobs use, as `runner.container.resources` shows.
 
 ### Image builds
 
