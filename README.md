@@ -157,7 +157,12 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
     "ssh_key_path": "/etc/example/runner-key",
     "image": "example-runner-macos",
     "guest_user": "runner",
-    "boot_timeout": "3m"
+    "boot_timeout": "3m",
+    "image_keeper": {
+      "xcode_path": "/Applications/Xcode.app",
+      "recipe_repository": "example-org/example-infra",
+      "recipe_path": "images/macos/recipe.json"
+    }
   }
 }
 ```
@@ -175,12 +180,16 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. The scaler reads it again each time it asks GitHub for a new installation token, so a rotated key needs no restart. A bad file after a good read keeps the last good key and writes one `key.file.read.failed` warning per streak of failures. Required. |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required, and every podman process uses the connection of this machine, whatever the default connection of the user is, unless `podman.environment` sets `CONTAINER_CONNECTION` or `CONTAINER_HOST` |
-| `macos` | optional; when set, the host also serves the `macos` class and every field below is required |
+| `macos` | optional; when set, the host also serves the `macos` class and every field below is required, `image_keeper` excepted |
 | `macos.max_runners` | 1 or 2, the number of macOS VMs that Apple's licence allows at once on one Mac |
 | `macos.image` | the name of a local tart VM, cloned for each runner: letters, digits, `.`, `_` and `-` |
 | `macos.guest_user` | the macOS short user name that SSH logs in as |
 | `macos.ssh_key_path` | the private key that SSH presents to the VM |
 | `macos.boot_timeout` | whole seconds from `30s` to `10m`, the wait for the address of a booting VM |
+| `macos.image_keeper` | optional; when set, the scaler builds `macos.image` itself ([macOS image](#macos-image)), and every field of the object is required |
+| `macos.image_keeper.xcode_path` | the Xcode application of the host that the image copies |
+| `macos.image_keeper.recipe_repository` | `<owner>/<name>` of the repository that holds the recipe |
+| `macos.image_keeper.recipe_path` | the recipe file on the default branch of that repository |
 | `log_level` | optional; `DEBUG`, `INFO`, `WARN` or `ERROR`, the lowest level written; `INFO` when absent |
 | `metrics` | optional; when absent, no metrics endpoint runs |
 | `metrics.listen` | `<host>:<port>` of the metrics endpoint, a port from 1 to 65535; an error names the field, never its value |
@@ -267,6 +276,33 @@ Release 3.0.0 replaces the map of class to maximum with `capacity` and a list of
 
 1. Update each host and its configuration. Keep `small`, `medium` and `large` in `classes`, and add `xsmall` and `xsmall-hm`.
 2. Once the hosts serve the new classes, move the light jobs of the other repositories to `xsmall`, and semgrep to `xsmall-hm`.
+
+## macOS image
+
+With `macos.image_keeper`, the scaler rebuilds `macos.image` when one of its inputs changes. Without it, the image stays as it is.
+
+The inputs are the version and build number of the Xcode of the host, and the recipe on the default branch of `recipe_repository`, so a merge there approves a change. The recipe is a JSON file with these three fields and no other:
+
+```json
+{
+  "base_image": "registry.example.test/example-org/macos-base@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "runner_version": "v2.339.1",
+  "runner_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}
+```
+
+`base_image` can also hold a tag before the digest. The GitHub App needs read access to the contents of the recipe repository.
+
+The scaler compares the inputs with the image in service at start, then every 6 hours. A build starts once no runner of any class was busy for 10 minutes and 80 GB of disk are free. It takes these steps:
+
+1. Clone the base image into `<image>-candidate`, grow its disk to 100 GB and give it half the CPUs of the host.
+2. Copy Xcode into it, accept the Xcode licence, download the iOS platform, install the runner and the public key of `macos.ssh_key_path`.
+3. Boot a clone, `<image>-verify`, run `swift test` on a new package over SSH and boot an iPhone simulator.
+4. Rename the candidate to `macos.image` and delete the old image. No runner clones the image meanwhile.
+
+With `macos.max_runners` set to 2, a build takes one of the two places, since a host runs two macOS VMs at most. A failed build deletes its VMs and keeps the image. After 3 failed builds of the same inputs, no build starts until an input changes. A build that a sleep or a stop of the scaler cut is not counted. A build ends after 3 hours at most.
+
+`~/.local/state/action-runner-scaler/macos-image.json` holds the inputs of the image in service, and the count and the error of the last failed build. Removing the file makes the next check build again. The log events are `image.check`, `image.build.started`, `image.build.succeeded`, `image.build.failed`, `image.build.skipped` (`busy`, `disk` or `failures`) and `image.swapped`.
 
 ## Logs
 

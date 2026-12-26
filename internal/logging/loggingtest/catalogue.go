@@ -42,6 +42,13 @@ func jobAttributes(more map[string]slog.Kind) map[string]slog.Kind {
 // errorOptional holds the attribute that an error of a safe type adds.
 var errorOptional = map[string]slog.Kind{"exception.message": slog.KindString}
 
+// imageInputs returns the attributes of the inputs of an image, and more.
+func imageInputs(more map[string]slog.Kind) map[string]slog.Kind {
+	merged := map[string]slog.Kind{"image.xcode.version": slog.KindString, "image.xcode.build": slog.KindString, "image.runner.version": slog.KindString}
+	maps.Copy(merged, more)
+	return merged
+}
+
 // Catalogue is the event catalogue of arcorbis/homelab-infra#65.
 var Catalogue = map[string]Want{
 	"listener.message":  {Levels: []slog.Level{slog.LevelDebug, slog.LevelInfo, slog.LevelWarn, slog.LevelError}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.scale_set.id": slog.KindInt64}, Prefix: "listener."},
@@ -101,9 +108,18 @@ var Catalogue = map[string]Want{
 			"runner.capacity.cpus.free": slog.KindInt64, "runner.capacity.memory.free": slog.KindInt64,
 		},
 	},
-	"capacity.reserved":    {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.capacity.wait.duration": slog.KindFloat64}},
-	"key.file.read.failed": {Levels: []slog.Level{slog.LevelWarn}, Attributes: withError(nil), Optional: errorOptional},
-	"machine.stop.failed":  {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
+	"image.check": {
+		Levels:   []slog.Level{slog.LevelInfo, slog.LevelWarn},
+		Optional: imageInputs(withError(map[string]slog.Kind{"image.changed": slog.KindBool, "exception.message": slog.KindString})),
+	},
+	"image.build.started":   {Levels: []slog.Level{slog.LevelInfo}, Attributes: imageInputs(nil)},
+	"image.build.succeeded": {Levels: []slog.Level{slog.LevelInfo}, Attributes: imageInputs(map[string]slog.Kind{"image.build.duration": slog.KindFloat64})},
+	"image.build.failed":    {Levels: []slog.Level{slog.LevelError}, Attributes: imageInputs(withError(nil)), Optional: errorOptional},
+	"image.build.skipped":   {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"image.build.skip.reason": slog.KindString}},
+	"image.swapped":         {Levels: []slog.Level{slog.LevelInfo}, Attributes: imageInputs(nil)},
+	"capacity.reserved":     {Levels: []slog.Level{slog.LevelWarn}, Attributes: map[string]slog.Kind{"runner.class": slog.KindString, "runner.capacity.wait.duration": slog.KindFloat64}},
+	"key.file.read.failed":  {Levels: []slog.Level{slog.LevelWarn}, Attributes: withError(nil), Optional: errorOptional},
+	"machine.stop.failed":   {Levels: []slog.Level{slog.LevelError}, Attributes: withError(map[string]slog.Kind{"runner.machine.name": slog.KindString}), Optional: errorOptional},
 }
 
 // Check reports on t each way the record departs from its event in the catalogue: an unknown event, a level

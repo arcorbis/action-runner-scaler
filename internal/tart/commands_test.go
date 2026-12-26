@@ -292,3 +292,40 @@ exit 7
 		t.Fatal("expected classified diagnostics without the JIT configuration")
 	}
 }
+
+func TestInputReachesTheProgram(t *testing.T) {
+	got, err := tart.System{}.Input(context.Background(), "canary-input", "/bin/cat")
+	if err != nil || got != "canary-input" {
+		t.Errorf("Input = %q, %v", got, err)
+	}
+}
+
+func TestAPipeCarriesTheOutputOfOneProgramToTheNext(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "out")
+	err := tart.System{}.Pipe(context.Background(), []string{"/bin/echo", "canary"}, []string{"/bin/sh", "-c", "cat > " + target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "canary\n" {
+		t.Errorf("piped = %q, %v", got, err)
+	}
+}
+
+func TestAPipeFailsWithEitherProgram(t *testing.T) {
+	for name, programs := range map[string][2][]string{
+		"the first":  {{"/bin/sh", "-c", "exit 3"}, {"/bin/cat"}},
+		"the second": {{"/bin/echo", "canary"}, {"/bin/sh", "-c", "cat >/dev/null; exit 3"}},
+		"no program": {{"/bin/echo", "canary"}, {"/opt/invented/missing"}},
+	} {
+		if err := (tart.System{}).Pipe(context.Background(), programs[0], programs[1]); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestAFailedScriptKeepsTheEndOfItsErrorOutput(t *testing.T) {
+	_, err := tart.System{}.Input(context.Background(), "", "/bin/sh", "-c", "printf 'canary-start%0600d canary-end' 0 >&2; exit 1")
+	if err == nil || !strings.Contains(err.Error(), "canary-end") || strings.Contains(err.Error(), "canary-start") {
+		t.Errorf("error = %v", err)
+	}
+}

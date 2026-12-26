@@ -47,6 +47,19 @@ const (
 	AttributeCapacityFreeCPUs    = "runner.capacity.cpus.free"
 	AttributeCapacityFreeMemory  = "runner.capacity.memory.free"
 	AttributeCapacityWait        = "runner.capacity.wait.duration"
+	AttributeImageChanged        = "image.changed"
+	AttributeImageXcodeVersion   = "image.xcode.version"
+	AttributeImageXcodeBuild     = "image.xcode.build"
+	AttributeImageRunnerVersion  = "image.runner.version"
+	AttributeImageBuildDuration  = "image.build.duration"
+	AttributeImageSkipReason     = "image.build.skip.reason"
+)
+
+// The values of image.build.skip.reason.
+const (
+	ImageSkipBusy     = "busy"
+	ImageSkipDisk     = "disk"
+	ImageSkipFailures = "failures"
 )
 
 // The values of runner.stop.reason.

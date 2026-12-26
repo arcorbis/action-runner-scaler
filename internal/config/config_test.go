@@ -702,3 +702,54 @@ func TestLoadRefusesAnInvalidKeyFile(t *testing.T) {
 		})
 	}
 }
+
+// withKeeper returns the valid file with an image_keeper object.
+func withKeeper(t *testing.T) map[string]any {
+	t.Helper()
+	tree := document(t)
+	tree["macos"].(map[string]any)["image_keeper"] = map[string]any{
+		"xcode_path": "/opt/example/Xcode.app", "recipe_repository": "example-org/example-infra",
+		"recipe_path": "images/macos/recipe.json",
+	}
+	return tree
+}
+
+func TestLoadReadsTheImageKeeper(t *testing.T) {
+	got, err := loadString(t, encode(t, withKeeper(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := config.ImageKeeper{
+		XcodePath: "/opt/example/Xcode.app", RecipeRepository: "example-org/example-infra",
+		RecipePath: "images/macos/recipe.json",
+	}
+	if got.MacOS.ImageKeeper == nil || *got.MacOS.ImageKeeper != want {
+		t.Errorf("ImageKeeper = %+v, want %+v", got.MacOS.ImageKeeper, want)
+	}
+	plain, err := loadString(t, validFile)
+	if err != nil || plain.MacOS.ImageKeeper != nil {
+		t.Errorf("without image_keeper: %v, %+v, want none", err, plain.MacOS)
+	}
+}
+
+func TestLoadRefusesABadImageKeeper(t *testing.T) {
+	for field, values := range map[string][]any{
+		"xcode_path":        {nil, "Xcode.app"},
+		"recipe_repository": {nil, "example-infra", "example-org/infra/more", "example-org/infra?x=1"},
+		"recipe_path":       {nil, "/recipe.json", "../recipe.json", "images/../recipe.json", "recipe.json?ref=x"},
+	} {
+		for _, value := range values {
+			tree := withKeeper(t)
+			keeper := tree["macos"].(map[string]any)["image_keeper"].(map[string]any)
+			if value == nil {
+				delete(keeper, field)
+			} else {
+				keeper[field] = value
+			}
+			_, err := loadString(t, encode(t, tree))
+			if err == nil || !strings.Contains(err.Error(), "macos.image_keeper."+field) {
+				t.Errorf("%s = %v: %v, want an error naming the field", field, value, err)
+			}
+		}
+	}
+}

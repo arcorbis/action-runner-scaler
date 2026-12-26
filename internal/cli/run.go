@@ -156,10 +156,17 @@ func serveClasses(ctx context.Context, cfg config.Config, deps Dependencies, log
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	done := make(chan struct{})
 	origin := time.Now()
+	clock := func() (time.Time, time.Duration) { now := time.Now(); return now.Round(0), now.Sub(origin) }
+	stopKeeper, err := startImageKeeper(ctx, cfg, deps, logger, backends, rec.busy, clock)
+	if err != nil {
+		stopWatch()
+		return err
+	}
+	defer stopKeeper()
 	go func() {
 		defer close(done)
 		defer logging.Recover(logger)
-		watchWake(watchCtx, func() (time.Time, time.Duration) { now := time.Now(); return now.Round(0), now.Sub(origin) },
+		watchWake(watchCtx, clock,
 			func(d time.Duration) {
 				if err := rec.hostResumed(watchCtx, time.Now(), d); err != nil {
 					logger.Error("wake recovery failed", logging.Event(logging.EventHostRecoveryFailed), logging.Error(err))

@@ -29,6 +29,10 @@ var (
 	vmImagePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	// guestUserPattern is a macOS short user name.
 	guestUserPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	// repositoryPattern is `<owner>/<name>` of a repository.
+	repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+	// filePattern is a file of a repository, without a parent step.
+	filePattern = regexp.MustCompile(`^([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 )
 
 const (
@@ -98,6 +102,18 @@ type MacOS struct {
 	GuestUser string
 	// BootTimeout bounds the wait for the address of a booting VM, a whole number of seconds.
 	BootTimeout time.Duration
+	// ImageKeeper rebuilds Image when one of its inputs changes. Nil leaves Image as it is.
+	ImageKeeper *ImageKeeper
+}
+
+// ImageKeeper names what the image of the macos class is built from.
+type ImageKeeper struct {
+	// XcodePath is the Xcode application of the host that the image copies.
+	XcodePath string
+	// RecipeRepository is the `<owner>/<name>` of the repository that holds the recipe, and RecipePath the file on
+	// its default branch.
+	RecipeRepository string
+	RecipePath       string
 }
 
 // GitHubApp identifies the GitHub App the scaler authenticates as.
@@ -158,13 +174,20 @@ type filePodman struct {
 }
 
 type fileMacOS struct {
-	MaxRunners  *int    `json:"max_runners"`
-	TartPath    *string `json:"tart_path"`
-	SSHPath     *string `json:"ssh_path"`
-	SSHKeyPath  *string `json:"ssh_key_path"`
-	Image       *string `json:"image"`
-	GuestUser   *string `json:"guest_user"`
-	BootTimeout *string `json:"boot_timeout"`
+	MaxRunners  *int             `json:"max_runners"`
+	TartPath    *string          `json:"tart_path"`
+	SSHPath     *string          `json:"ssh_path"`
+	SSHKeyPath  *string          `json:"ssh_key_path"`
+	Image       *string          `json:"image"`
+	GuestUser   *string          `json:"guest_user"`
+	BootTimeout *string          `json:"boot_timeout"`
+	ImageKeeper *fileImageKeeper `json:"image_keeper"`
+}
+
+type fileImageKeeper struct {
+	XcodePath        *string `json:"xcode_path"`
+	RecipeRepository *string `json:"recipe_repository"`
+	RecipePath       *string `json:"recipe_path"`
 }
 
 // Load reads and validates the JSON configuration file at path. An unknown field is an error.
@@ -363,6 +386,35 @@ func (m *fileMacOS) validate() (*MacOS, error) {
 	}
 	if result.BootTimeout < minBootTimeout || result.BootTimeout > maxBootTimeout || result.BootTimeout%time.Second != 0 {
 		return nil, fmt.Errorf("macos.boot_timeout is %s, want whole seconds from %s to %s", result.BootTimeout, minBootTimeout, maxBootTimeout)
+	}
+	if result.ImageKeeper, err = m.ImageKeeper.validate(); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// validate returns nil for an absent image_keeper object.
+func (k *fileImageKeeper) validate() (*ImageKeeper, error) {
+	if k == nil {
+		return nil, nil
+	}
+	var result ImageKeeper
+	var err error
+	if result.XcodePath, err = requiredPath("macos.image_keeper.xcode_path", k.XcodePath); err != nil {
+		return nil, err
+	}
+	for _, field := range []struct {
+		name    string
+		value   *string
+		pattern *regexp.Regexp
+		target  *string
+	}{
+		{"macos.image_keeper.recipe_repository", k.RecipeRepository, repositoryPattern, &result.RecipeRepository},
+		{"macos.image_keeper.recipe_path", k.RecipePath, filePattern, &result.RecipePath},
+	} {
+		if *field.target, err = matching(field.name, field.value, field.pattern); err != nil {
+			return nil, err
+		}
 	}
 	return &result, nil
 }

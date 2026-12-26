@@ -51,6 +51,12 @@ const (
 	EventKeyFileReadFailed      = "key.file.read.failed"
 	EventCapacityDecided        = "capacity.decided"
 	EventCapacityReserved       = "capacity.reserved"
+	EventImageCheck             = "image.check"
+	EventImageBuildStarted      = "image.build.started"
+	EventImageBuildSucceeded    = "image.build.succeeded"
+	EventImageBuildFailed       = "image.build.failed"
+	EventImageBuildSkipped      = "image.build.skipped"
+	EventImageSwapped           = "image.swapped"
 )
 
 // Event returns the attribute that names the event of a record.

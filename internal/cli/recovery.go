@@ -61,6 +61,18 @@ func (r *recovery) hostResumed(ctx context.Context, now time.Time, duration time
 	return r.resumeLocked(ctx, now)
 }
 
+// busy returns the number of busy runners of every class.
+func (r *recovery) busy() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	total := 0
+	for _, entry := range r.classes {
+		_, busy := entry.class.Runners()
+		total += busy
+	}
+	return total
+}
+
 // online reports recovery once a runner launched after the wake is online and its class is ready.
 func (r *recovery) online(name string, started time.Time) {
 	onlineAt := time.Now()

@@ -17,4 +17,19 @@ const (
 	aliveCountMax = 4
 	// stderrBytes bounds the part of an error output that an error carries.
 	stderrBytes = 512
+	// waitDelay bounds the wait for the output of a program that ended or was killed.
+	waitDelay = 3 * time.Second
+
+	// The VMs of a build are named after the image with these suffixes.
+	candidateSuffix = "-candidate"
+	verifySuffix    = "-verify"
+	previousSuffix  = "-previous"
+	// imageDiskGB is the disk of the image: the disk of the base image is too small for Xcode, the iOS simulator
+	// and the jobs.
+	imageDiskGB = "100"
+	// guestPollInterval is the time between two tries to reach a booting guest.
+	guestPollInterval = 2 * time.Second
+	// cleanupTimeout bounds the deletion of the VMs of a build that failed or was cancelled. It stays within the 20
+	// seconds launchd waits for an agent to exit.
+	cleanupTimeout = 10 * time.Second
 )

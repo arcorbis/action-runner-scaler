@@ -45,6 +45,7 @@ flowchart LR
 - Each class has its own scale set, named after the host and the class, and its own listener goroutine. An error in one class stops every class.
 - The container classes take their runners from one allocator, which holds the `capacity` of the configuration. Each poll announces to GitHub the room that the allocator has left for the class. The `macos` class has a pool of `macos.max_runners` places of its own.
 - With a `metrics` object in the configuration, `run` serves Prometheus metrics on the address it names. A collector on the same host scrapes them.
+- With a `macos.image_keeper` object, one more goroutine keeps the macOS image. It reads a recipe on the default branch of a repository through the GitHub App, builds a candidate VM with tart, verifies a clone over SSH and renames the candidate to the image name. A lock in the tart runtime keeps a runner clone and the rename apart. While it builds, the keeper holds one of the two places of the `macos` class.
 
 ## A job, from waiting to done
 
@@ -96,6 +97,9 @@ flowchart TB
   cli --> logging
   cli --> runner
   cli --> metrics
+  cli --> macimage
+  macimage --> tart
+  macimage --> logging
   config --> credentials
   config --> runner
   github --> scaler
@@ -115,7 +119,7 @@ flowchart TB
   classDef coreNode fill:#FFE9DB,stroke:#FF6B1A,color:#14233D
   classDef edgeNode fill:#E3E8F1,stroke:#14233D,color:#14233D
   class main,cli entryNode
-  class scaler,runner,config,logging coreNode
+  class scaler,runner,config,logging,macimage coreNode
   class github,podman,tart,credentials,service,metrics edgeNode
 ```
 
@@ -124,11 +128,12 @@ flowchart TB
 | `cli` | Commands `run`, `install`, `start`, `restart`, `update`, `stop`, `kill-all` and `version` |
 | `config` | The configuration file of a host |
 | `credentials` | The App key from a file, and the JWT of the App signed with it |
-| `github` | Client, scale sets, message sessions, listeners and runner registrations |
+| `github` | Client, scale sets, message sessions, listeners, runner registrations and a file of a repository |
 | `scaler` | One runner per assigned job, idle stop, early-exit pause |
 | `runner` | Size classes, unique names, the allocator of the shared CPUs and memory, the pool of macOS places and the runtime interface |
 | `podman` | Runner containers and the Podman machine |
-| `tart` | Disposable macOS VMs |
+| `tart` | Disposable macOS VMs, and the build, verification and swap of their image |
+| `macimage` | When the macOS image is rebuilt: its recipe, its state file, the idle, disk and failure rules |
 | `service` | The shared install and update flow, and the dispatch on the operating system |
 | `service/launchd` | What is specific to macOS: the launch agent plist, its path and the `launchctl` commands |
 | `service/systemd` | What is specific to Linux: the user unit, its path and the `systemctl` commands |

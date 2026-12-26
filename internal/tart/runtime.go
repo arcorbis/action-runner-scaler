@@ -43,6 +43,9 @@ type Runtime struct {
 	Metrics Recorder
 
 	config Config
+	// imageLock, held by one at a time, keeps a clone of the image and the swap of the image apart. It is a channel,
+	// so that a wait ends with its context.
+	imageLock chan struct{}
 }
 
 // vm is one VM or image of `tart list --format json`.
@@ -83,7 +86,7 @@ func New(config Config) (*Runtime, error) {
 	case config.Commands == nil:
 		return nil, errors.New("commands are missing")
 	}
-	return &Runtime{config: config}, nil
+	return &Runtime{config: config, imageLock: make(chan struct{}, 1)}, nil
 }
 
 // Run clones the image into a VM named after the request, boots it, waits for its IP address and starts the runner
@@ -98,7 +101,7 @@ func (r *Runtime) Run(ctx context.Context, request runner.Request) (<-chan struc
 	if !r.managedName(name) {
 		return nil, errors.New("invalid managed VM name")
 	}
-	if _, err := r.config.Commands.Output(ctx, r.config.TartPath, "clone", r.config.Image, name); err != nil {
+	if err := r.cloneImage(ctx, name); err != nil {
 		return nil, fmt.Errorf("clone the runner image into vm %s: %w", name, err)
 	}
 	exited, err := r.runClone(ctx, request)
@@ -110,6 +113,27 @@ func (r *Runtime) Run(ctx context.Context, request runner.Request) (<-chan struc
 		}
 	}
 	return exited, err
+}
+
+// cloneImage clones the image into the VM name, once no swap of the image runs.
+func (r *Runtime) cloneImage(ctx context.Context, name string) error {
+	unlock, err := r.lockImage(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = r.config.Commands.Output(ctx, r.config.TartPath, "clone", r.config.Image, name)
+	return err
+}
+
+// lockImage takes the lock of the image, and returns the function that gives it back.
+func (r *Runtime) lockImage(ctx context.Context) (unlock func(), err error) {
+	select {
+	case r.imageLock <- struct{}{}:
+		return func() { <-r.imageLock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (r *Runtime) runClone(ctx context.Context, request runner.Request) (<-chan struct{}, error) {
@@ -189,7 +213,16 @@ func (r *Runtime) boot(ctx context.Context, name string) (netip.Addr, error) {
 }
 
 func (r *Runtime) startSSH(name, jitConfig string, address netip.Addr, outputTail io.Writer) (<-chan int, error) {
-	session, err := r.config.Commands.Start(r.config.SSHPath, []string{
+	session, err := r.config.Commands.Start(r.config.SSHPath, r.sshArguments(address, remoteCommand), jitConfig+"\n", outputTail)
+	if err != nil {
+		return nil, fmt.Errorf("start the runner in vm %s: %w", name, err)
+	}
+	return session, nil
+}
+
+// sshArguments returns the arguments of ssh that run remote in the VM at address.
+func (r *Runtime) sshArguments(address netip.Addr, remote ...string) []string {
+	return append([]string{
 		"-i", r.config.SSHKeyPath,
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=no",
@@ -197,12 +230,7 @@ func (r *Runtime) startSSH(name, jitConfig string, address netip.Addr, outputTai
 		"-o", "ServerAliveInterval=" + strconv.Itoa(int(aliveInterval/time.Second)),
 		"-o", "ServerAliveCountMax=" + strconv.Itoa(aliveCountMax),
 		r.config.GuestUser + "@" + address.String(),
-		remoteCommand,
-	}, jitConfig+"\n", outputTail)
-	if err != nil {
-		return nil, fmt.Errorf("start the runner in vm %s: %w", name, err)
-	}
-	return session, nil
+	}, remote...)
 }
 
 // Stop stops and deletes the VM of that name. A missing VM is no error. A VM that the deletion removed is no
@@ -211,6 +239,11 @@ func (r *Runtime) Stop(ctx context.Context, name string) error {
 	if !r.managedName(name) {
 		return errors.New("invalid managed VM name")
 	}
+	return r.remove(ctx, name)
+}
+
+// remove stops and deletes the local VM of that name, as Stop does, whatever the name is.
+func (r *Runtime) remove(ctx context.Context, name string) error {
 	vms, err := r.list(ctx)
 	if err != nil {
 		return fmt.Errorf("stop vm %s: %w", name, err)
