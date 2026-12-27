@@ -165,6 +165,7 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | Field | Rule |
 |---|---|
 | `organization_url` | `https://github.com/<organization>` |
+| `runner_group` | the runner group of the scale sets, for every class without an entry in `class_groups` |
 | `host` | lowercase letters, digits and inner dashes; short enough for a runner name |
 | `architecture` | `ARM64` or `X64` |
 | `image` | `<registry>/<path>:<tag>@sha256:<64 lowercase hex>`, a tag other than `latest`; the digest comes from the release notes of `action-runners` |
@@ -173,8 +174,11 @@ One JSON file describes a host. It holds identifiers and paths, never a secret. 
 | `classes` | the list of the Podman classes the host serves, each once; they share `capacity`. A class whose single runner does not fit in `capacity` is refused, and so is `macos`. A map of class to maximum is refused. |
 | `class_groups` | optional; a map of class to runner group, for the classes that do not use `runner_group`. The class `e2e` must have an entry, other than `default` and `runner_group`. A class that `classes` does not list is refused. |
 | `key_file` | the file that holds the private key of the GitHub App in PEM form; a sync outside the scaler writes it. The file gives nothing to group or others and holds at most 16384 bytes. The scaler reads it again each time it asks GitHub for a new installation token, so a rotated key needs no restart. A bad file after a good read keeps the last good key and writes one `key.file.read.failed` warning per streak of failures. Required. |
+| `github_app.client_id`, `github_app.installation_id` | the GitHub App that registers the runners, and its installation on the organization |
+| `podman.path` | the podman program |
 | `podman.environment` | `NAME=value` entries, the base environment of every podman process |
 | `podman.machine` | optional; when set, `podman.machine_idle_delay` is required, and every podman process uses the connection of this machine, whatever the default connection of the user is, unless `podman.environment` sets `CONTAINER_CONNECTION` or `CONTAINER_HOST` |
+| `runner_idle_delay` | the time that a runner waits for a job before it exits |
 | `macos` | optional; when set, the host also serves the `macos` class and every field below is required |
 | `macos.max_runners` | 1 or 2, the number of macOS VMs that Apple's licence allows at once on one Mac |
 | `macos.image` | the name of a local tart VM, cloned for each runner: letters, digits, `.`, `_` and `-` |
