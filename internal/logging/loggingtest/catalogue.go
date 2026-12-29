@@ -55,7 +55,7 @@ var Catalogue = map[string]Want{
 	"job.assigned":      {Levels: []slog.Level{slog.LevelInfo}, Attributes: jobAttributes(nil)},
 	"job.started":       {Levels: []slog.Level{slog.LevelInfo}, Attributes: jobAttributes(map[string]slog.Kind{"runner.id": slog.KindString}), Optional: map[string]slog.Kind{"job.queue.duration": slog.KindFloat64}},
 	"job.completed": {
-		Levels:     []slog.Level{slog.LevelInfo, slog.LevelWarn},
+		Levels:     []slog.Level{slog.LevelInfo},
 		Attributes: jobAttributes(map[string]slog.Kind{"cicd.pipeline.task.run.result": slog.KindString}),
 		Optional:   map[string]slog.Kind{"runner.id": slog.KindString, "job.duration": slog.KindFloat64},
 	},
