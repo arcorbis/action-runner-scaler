@@ -60,7 +60,7 @@ func TestAJobThatSucceedsIsLoggedAssignedStartedAndCompletedAtInfo(t *testing.T)
 	checkAttributes(t, completedRecord, with(map[string]any{"runner.id": "0123abcd", "cicd.pipeline.task.run.result": "success", "job.duration": 300.0}))
 }
 
-func TestAJobThatFailsIsLoggedCompletedAtWarn(t *testing.T) {
+func TestAJobThatFailsIsLoggedCompletedAtInfo(t *testing.T) {
 	r := newRig(t, 1)
 	failed := ciJob
 	failed.Runner = "mac-mini-small-0123abcd"
@@ -71,7 +71,7 @@ func TestAJobThatFailsIsLoggedCompletedAtWarn(t *testing.T) {
 
 	r.logs.CheckAll(t, testHost)
 	completed := onlyEvent(t, r.logs, "job.completed")
-	checkLevel(t, completed.Level, slog.LevelWarn)
+	checkLevel(t, completed.Level, slog.LevelInfo)
 	checkAttributes(t, completed, with(map[string]any{"cicd.pipeline.task.run.result": "failure"}))
 }
 
@@ -88,7 +88,7 @@ func TestAJobCancelledBeforeStartIsLoggedAssignedThenCompletedCancelled(t *testi
 	if len(records) != 2 || records[0].Event != "job.assigned" || records[1].Event != "job.completed" {
 		t.Fatalf("records = %v, want job.assigned then job.completed", records)
 	}
-	checkLevel(t, records[1].Level, slog.LevelWarn)
+	checkLevel(t, records[1].Level, slog.LevelInfo)
 	checkAttributes(t, records[1], with(map[string]any{"cicd.pipeline.task.run.result": "cancellation"}))
 	for _, key := range []string{"runner.id", "job.duration"} {
 		if _, ok := records[1].Attributes[key]; ok {

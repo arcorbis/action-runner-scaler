@@ -1,7 +1,6 @@
 package scaler
 
 import (
-	"context"
 	"log/slog"
 	"time"
 
@@ -70,11 +69,7 @@ func (s *Scaler) reportJobs(message Message) {
 		if job.Ran > 0 {
 			attributes = append(attributes, logging.Seconds(logging.AttributeJobDuration, job.Ran))
 		}
-		level := slog.LevelInfo
-		if job.Result != ResultSuccess {
-			level = slog.LevelWarn
-		}
-		s.logger.Log(context.Background(), level, "job completed", attributes...)
+		s.logger.Info("job completed", attributes...)
 		s.metrics.JobCompleted(class, job.Repository, job.Result, job.Ran)
 	}
 }
