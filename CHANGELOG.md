@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.4.1](https://github.com/arcorbis/action-runner-scaler/compare/v3.4.0...v3.4.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **logging:** log a job that failed as information ([#221](https://github.com/arcorbis/action-runner-scaler/issues/221)) ([de819fd](https://github.com/arcorbis/action-runner-scaler/commit/de819fdcbadb7a5b19e95f58bf4929af42137305))
+
 ## [3.4.0](https://github.com/arcorbis/action-runner-scaler/compare/v3.3.0...v3.4.0) (2026-12-26)
 
 
