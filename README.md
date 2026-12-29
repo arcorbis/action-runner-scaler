@@ -304,7 +304,7 @@ A field without a value is left out. A runner is named by `runner.id`, the rando
 | `scaleset.replaced` | WARN | `runner.class`, `runner.scale_set.id`, `runner.scale_set.labels`, `runner.scale_set.replaced_labels`; written when an update left the old labels of a scale set ([actions/scaleset#140](https://github.com/actions/scaleset/issues/140)) and the scale set was deleted and created again |
 | `job.assigned` | INFO | `runner.class`, `vcs.repository.name`, `cicd.pipeline.name` (the workflow file), `cicd.pipeline.run.id`, `cicd.pipeline.task.name` (the job), `cicd.pipeline.task.run.id` (the job ID of the message) |
 | `job.started` | INFO | the attributes of `job.assigned`, `runner.id`, `job.queue.duration` (from the queueing to the runner, or from the assignment when GitHub does not say when the job was queued) |
-| `job.completed` | INFO; WARN when the result is not `success` | the attributes of `job.assigned`, `cicd.pipeline.task.run.result` (`success`, `failure`, `cancellation`), `runner.id` and `job.duration` once a runner took the job |
+| `job.completed` | INFO | the attributes of `job.assigned`, `cicd.pipeline.task.run.result` (`success`, `failure`, `cancellation`), `runner.id` and `job.duration` once a runner took the job |
 | `session.close.failed` | ERROR | `runner.class`, `error.type`, `exception.*` |
 | `listener.message` | as the library writes it | `runner.class`, `runner.scale_set.id`, and the library's attributes, under `listener.` |
 | `runner.started` | INFO | `runner.id`, `runner.class` |
