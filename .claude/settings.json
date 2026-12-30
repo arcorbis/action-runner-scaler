@@ -12,6 +12,13 @@
     "arcorbis-workflow@arcorbis": true,
     "gh-stack@arcorbis": true,
     "gh-pr-artifact@arcorbis": true,
-    "arcorbis-github@arcorbis": true
+    "arcorbis-github@arcorbis": true,
+    "arcorbis-documentation@arcorbis": true,
+    "developer-docs@arcorbis": true,
+    "humanizer-fr@arcorbis": true,
+    "stop-slop-fr@arcorbis": true,
+    "worked-example-fading-designer@arcorbis": true,
+    "practice-problem-sequence-designer@arcorbis": true,
+    "erroneous-example-designer@arcorbis": true
   }
 }
