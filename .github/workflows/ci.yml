@@ -100,7 +100,7 @@ jobs:
       - name: Lint the workflows
         run: |
           "$RUNNER_TEMP/actionlint"
-          uvx zizmor==1.33.1 --offline .github
+          uvx zizmor==1.34.0 --offline .github
 
   image:
     name: Build runner image
